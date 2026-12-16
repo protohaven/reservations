@@ -22,6 +22,14 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from backend.app import create_app
+from backend.resource_cache import cache as resource_cache
+
+
+@pytest.fixture(autouse=True)
+def clear_resource_cache():
+    resource_cache.clear()
+    yield
+    resource_cache.clear()
 
 
 @pytest.fixture()

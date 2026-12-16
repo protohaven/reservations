@@ -8,14 +8,7 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 
 from .config import as_bool, as_csv, get_config
-from .db import (
-    get_resource,
-    get_user,
-    list_upcoming_reservations,
-    mark_reminder_sent,
-    parse_dt,
-    resource_area,
-)
+from .db import list_upcoming_reservations, mark_reminder_sent, parse_dt
 
 log = logging.getLogger(__name__)
 UTC = timezone.utc
@@ -54,12 +47,12 @@ def send_email(to: str, subject: str, body: str) -> bool:
     return True
 
 
-def reminder_body(user: dict, reservation: dict, resource: dict) -> str:
-    area = resource_area(resource)
+def reminder_body(reservation: dict, resource: dict) -> str:
+    user_name = reservation.get("userName") or reservation.get("userEmail") or "there"
     return (
-        f"Hi {user.get('firstName') or user.get('email')},\n\n"
+        f"Hi {user_name},\n\n"
         f"This is a reminder that you have an upcoming reservation:\n\n"
-        f"  Resource: {resource.get('name')} ({area or 'no area'})\n"
+        f"  Resource: {resource.get('name')} ({resource.get('area') or 'no area'})\n"
         f"  Start:    {_fmt_time(reservation.get('startDate'))}\n"
         f"  End:      {_fmt_time(reservation.get('endDate'))}\n"
         f"  Title:    {reservation.get('title')}\n\n"
@@ -67,11 +60,10 @@ def reminder_body(user: dict, reservation: dict, resource: dict) -> str:
     )
 
 
-def cancellation_body(
-    user: dict, reservation: dict, resource: dict, actor_name: str
-) -> str:
+def cancellation_body(reservation: dict, resource: dict, actor_name: str) -> str:
+    user_name = reservation.get("userName") or reservation.get("userEmail") or "there"
     return (
-        f"Hi {user.get('firstName') or user.get('email')},\n\n"
+        f"Hi {user_name},\n\n"
         f"A reservation was cancelled by {actor_name}:\n\n"
         f"  Resource: {resource.get('name')}\n"
         f"  Start:    {_fmt_time(reservation.get('startDate'))}\n"
@@ -87,21 +79,18 @@ def notify_cancellation(reservation: dict, actor: dict | None = None) -> None:
     actor_name = "a system process"
     if actor:
         actor_name = actor.get("email") or actor.get("firstName") or "an administrator"
-    user = get_user(int(reservation["userId"]))
-    resource = get_resource(int(reservation["resourceId"]))
-    if not user or not resource:
-        return
+    resource = reservation.get("resource") or {}
     send_email(
-        user.get("email", ""),
-        f"Reservation cancelled: {resource.get('name')}",
-        cancellation_body(user, reservation, resource, actor_name),
+        reservation.get("userEmail", ""),
+        f"Reservation cancelled: {resource.get('name', 'resource')}",
+        cancellation_body(reservation, resource, actor_name),
     )
     if as_bool(get_config("email/cancellation_email/include_admins"), default=True):
         for admin_email in as_csv(get_config("email/cancellation_email/admin_emails")):
             send_email(
                 admin_email,
-                f"Cancellation: {resource.get('name')}",
-                cancellation_body(user, reservation, resource, actor_name),
+                f"Cancellation: {resource.get('name', 'resource')}",
+                cancellation_body(reservation, resource, actor_name),
             )
 
 
@@ -122,14 +111,11 @@ def send_reminders() -> int:
             continue
         start_utc = start.astimezone(UTC)
         if now >= start_utc - timedelta(hours=earliest_hours) and now < start_utc:
-            user = get_user(int(reservation["userId"]))
-            resource = get_resource(int(reservation["resourceId"]))
-            if not user or not resource:
-                continue
+            resource = reservation.get("resource") or {}
             if send_email(
-                user.get("email", ""),
-                f"Upcoming reservation: {resource.get('name')}",
-                reminder_body(user, reservation, resource),
+                reservation.get("userEmail", ""),
+                f"Upcoming reservation: {resource.get('name', 'resource')}",
+                reminder_body(reservation, resource),
             ):
                 mark_reminder_sent(reservation["referenceNumber"])
                 sent += 1

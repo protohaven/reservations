@@ -89,8 +89,8 @@ Then add the same `client_id`, `client_secret`, and `redirect_uri` to the OIDC
 provider's `oidc/clients` configuration in `~/protohaven_api/config.yaml`.
 
 The OIDC provider returns `roles` (Neon "API server role" values), `clearances`,
-`member`, and, when scopes are requested, `name` and `email`. Users are created
-or updated in the local SQLite database on login.
+`member`, and, when scopes are requested, `name` and `email`. User information
+is kept in the browser session only; it is not persisted to SQLite.
 
 ## Booked API compatibility
 
@@ -102,11 +102,11 @@ The following endpoints are implemented under the root path and protected by
 - `GET|POST|DELETE /Resources/<id>`
 - `GET|POST /Reservations/`
 - `GET|DELETE /Reservations/<referenceNumber>`
-- `GET|POST /Users/`
-- `GET|POST|DELETE /Users/<id>`
-- `GET /Groups/<id>`
-- `POST /Groups/<id>/Permissions`
-- `POST /Groups/<id>/Users`
+- `GET|POST /Users/` (compatibility stubs; user storage is disabled)
+- `GET|POST|DELETE /Users/<id>` (compatibility stubs)
+- `GET /Groups/<id>` (derived from cached resource areas)
+- `POST /Groups/<id>/Permissions` (derived no-op)
+- `POST /Groups/<id>/Users` (derived no-op)
 
 These cover the calls made by `~/protohaven_api/protohaven_api/integrations/booked.py`.
 Point the `booked/base_url`, `booked/id`, and `booked/key` values in
@@ -128,7 +128,9 @@ The Svelte app uses session-authenticated `/api/*` routes:
 
 ## Airtable adapter
 
-The adapter imports area and tool records into the local SQLite database.
+The adapter imports area and tool records into the in-memory resource cache.
+When `airtable/enabled=true`, the server loads the cache at startup and refreshes
+it in the background every `airtable/refresh_seconds` (default 300).
 
 ```bash
 # dry-run
@@ -151,8 +153,10 @@ docker compose run --rm reservations python -m backend.adapters.airtable --apply
 ```
 
 The adapter maps configured Airtable fields to Booked-style custom attributes,
-creates missing resources, updates names/areas/status/colors, and creates area
-resource groups.
+creates missing resources, updates names/areas/status/colors, and derives area
+resource groups from the cached resources. Each new reservation stamps a
+resource snapshot into the reservations table, so cache refreshes do not alter
+historical reservations.
 
 ## Email reminders and cancellations
 
@@ -179,7 +183,8 @@ backend/
   booked_api.py      Booked-compatible API
   api.py             Session-authenticated frontend API
   auth.py            OIDC login and dev login
-  db.py              SQLite schema and helpers
+  db.py              Reservations-only SQLite schema and helpers
+  resource_cache.py  In-memory Airtable-backed resource cache
   services.py        Reservation validation and limits
   notifications.py   Reminder/cancellation email
   scheduler.py       Background reminder loop

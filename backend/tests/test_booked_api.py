@@ -96,7 +96,7 @@ def test_reservation_booked_compat(client):
     assert resp.get_json()["reservations"] == []
 
 
-def test_user_and_group_compat(client):
+def test_user_storage_disabled_and_groups_derived(client):
     resp = client.post(
         "/Users/",
         json={
@@ -111,25 +111,28 @@ def test_user_and_group_compat(client):
         },
     )
     assert resp.status_code == 200
-    assert resp.get_json()["userId"] > 0
-    user_id = resp.get_json()["userId"]
+    assert resp.get_json()["errors"]
 
     resp = client.get("/Users/")
-    assert any(u["id"] == user_id for u in resp.get_json()["users"])
-
-    resp = client.post("/Groups/1/Users", json={"userIds": [user_id, 103]})
-    assert resp.status_code == 200
-    assert f"/Web/Services/Users/{user_id}" in resp.get_json()["users"]
+    assert resp.get_json()["users"] == []
 
     r1 = _create_resource(client, "Metal - Welder", "WELD1", "Metal")
-    r2 = _create_resource(client, "Metal - Grinder", "GRIND1", "Metal")
-    resp = client.post(
-        "/Groups/1/Permissions",
-        json={"permissions": [r1["resourceId"], r2["resourceId"]]},
-    )
+    _create_resource(client, "Metal - Grinder", "GRIND1", "Metal")
+
+    resp = client.post("/Groups/1/Users", json={"userIds": [103]})
+    assert resp.status_code == 200
+    assert resp.get_json()["users"] == []
+
+    resp = client.get("/Groups/1")
+    assert resp.status_code == 200
     assert (
         f"/Web/Services/Resources/{r1['resourceId']}" in resp.get_json()["permissions"]
     )
+
+    resp = client.get("/Resources/Groups")
+    group_names = {g["name"] for g in resp.get_json()["groups"]}
+    assert "Metal" in group_names
+    assert "Members" in group_names
 
 
 def test_area_reservation_expands(client):

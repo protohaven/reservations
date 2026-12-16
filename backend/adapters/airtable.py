@@ -1,4 +1,4 @@
-"""Airtable adapter: sync areas and tools into reservation resources.
+"""Airtable adapter: sync areas and tools into the in-memory resource cache.
 
 Run with: python -m backend.adapters.airtable --apply
 """
@@ -13,12 +13,7 @@ from typing import Any
 import requests
 
 from ..config import as_bool, get_config
-from ..db import (
-    create_resource,
-    find_resource_by_tool_code,
-    get_resource,
-    update_resource,
-)
+from ..resource_cache import cache as resource_cache
 
 log = logging.getLogger("adapter.airtable")
 
@@ -140,9 +135,13 @@ def sync_airtable(
         name = f"{area} - {tool_name}"
 
         resource_id = _scalar(_field(record, booked_id_field))
-        resource = get_resource(int(resource_id)) if resource_id else None
-        if resource is None and tool_code:
-            resource = find_resource_by_tool_code(tool_code)
+        existing = (
+            resource_cache.get_resource(int(resource_id))
+            if resource_id is not None
+            else None
+        )
+        if existing is None and tool_code:
+            existing = resource_cache.find_by_tool_code(tool_code)
 
         attrs = []
         for attr_id, value in (
@@ -159,14 +158,6 @@ def sync_airtable(
             if value is not None:
                 attrs.append({"attributeId": attr_id, "attributeValue": value})
 
-        if resource is None:
-            log.info("Create placeholder for %s", name)
-            if apply:
-                resource = create_resource({"name": name})
-            else:
-                changes.append(f"Would create {name}")
-                continue
-
         payload = {
             "name": name,
             "statusId": status if reservable else 2,
@@ -176,13 +167,25 @@ def sync_airtable(
             "scheduleId": get_config("booked/schedule_id", 1),
             "allowMultiday": area == "3D Printing",
         }
-        existing = get_resource(int(resource["resourceId"]))
-        if _resource_changed(existing, payload):
+        if resource_id is not None:
+            payload["resourceId"] = int(resource_id)
+        elif existing is not None:
+            payload["resourceId"] = int(existing["resourceId"])
+
+        if existing is None:
+            changes.append(f"{'Create' if apply else 'Would create'} {name}")
+            if apply:
+                resource_cache.upsert_resource(payload)
+            continue
+
+        current = resource_cache.get_resource(int(existing["resourceId"]))
+        if _resource_changed(current, payload):
             changes.append(
-                f"{'Update' if apply else 'Would update'} #{resource['resourceId']} {name}"
+                f"{'Update' if apply else 'Would update'} #{existing['resourceId']} {name}"
             )
             if apply:
-                update_resource(int(resource["resourceId"]), payload)
+                payload["resourceId"] = int(existing["resourceId"])
+                resource_cache.upsert_resource(payload)
         else:
             log.info("Unchanged %s", name)
 
@@ -210,7 +213,7 @@ def _resource_changed(resource: dict[str, Any], payload: dict[str, Any]) -> bool
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Sync Airtable tools/areas into resources"
+        description="Sync Airtable tools/areas into the in-memory resource cache"
     )
     parser.add_argument(
         "--apply", action="store_true", help="Apply changes (default is dry-run)"

@@ -10,6 +10,7 @@ from flask import Flask, jsonify, send_from_directory
 from . import api, auth, booked_api
 from .config import as_bool, get_config
 from .db import close_db, init_db
+from .scheduler import refresh_resources
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 
@@ -28,6 +29,15 @@ def create_app() -> Flask:
 
     init_db()
     app.teardown_appcontext(close_db)
+
+    try:
+        changes = refresh_resources()
+        if changes:
+            logging.getLogger(__name__).info(
+                "Airtable resource cache loaded (%d changes)", len(changes)
+            )
+    except Exception:  # pragma: no cover - Airtable is optional at startup
+        logging.getLogger(__name__).exception("Initial Airtable resource load failed")
 
     app.register_blueprint(auth.bp)
     app.register_blueprint(api.bp)

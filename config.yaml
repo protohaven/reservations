@@ -75,6 +75,7 @@ email:
 
 airtable:
   enabled: ${AIRTABLE_ENABLED:-false}
+  refresh_seconds: ${AIRTABLE_REFRESH_SECONDS:-300}
   token: ${AIRTABLE_TOKEN:-}
   base_id: ${AIRTABLE_BASE_ID:-}
   tables:

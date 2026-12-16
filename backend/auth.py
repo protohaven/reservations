@@ -11,7 +11,6 @@ import requests
 from flask import Blueprint, abort, jsonify, redirect, request, session, url_for
 
 from .config import as_bool, as_csv, get_config
-from .db import ensure_oidc_user, get_user
 
 bp = Blueprint("auth", __name__)
 
@@ -57,11 +56,40 @@ def _jwt_client():
     return jwt.PyJWKClient(discovery["jwks_uri"], cache_keys=True)
 
 
+def session_user_from_claims(claims: dict) -> dict:
+    email = claims.get("email") or f"{claims.get('sub', 'unknown')}@oidc.local"
+    sub = str(claims.get("sub") or claims.get("neon_id") or f"dev:{email}")
+    name = claims.get("name") or email.split("@", maxsplit=1)[0]
+    parts = name.split(" ", 1)
+    roles = list(claims.get("roles") or [])
+    return {
+        "id": sub,
+        "sub": sub,
+        "neonId": sub,
+        "email": email,
+        "emailAddress": email,
+        "name": name,
+        "firstName": parts[0],
+        "lastName": parts[1] if len(parts) > 1 else "",
+        "roles": roles,
+        "clearances": list(claims.get("clearances") or []),
+        "member": bool(claims.get("member", True)),
+        "isAdmin": _roles_are_admin(roles),
+    }
+
+
+def _roles_are_admin(roles: list[str]) -> bool:
+    wanted = set(as_csv(get_config("auth/admin_roles")))
+    api_role = str(get_config("auth/api_server_role") or "")
+    if api_role:
+        wanted.add(api_role)
+    return bool(wanted.intersection({str(r) for r in roles}))
+
+
 def login_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
-        user_id = session.get("user_id")
-        if not user_id:
+        if not session.get("user"):
             if request.path.startswith("/api/"):
                 return jsonify({"error": "authentication required"}), 401
             return redirect("/auth/login")
@@ -73,8 +101,7 @@ def login_required(view):
 def admin_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
-        user_id = session.get("user_id")
-        user = get_user(int(user_id)) if user_id else None
+        user = session.get("user")
         if not user or not user.get("isAdmin"):
             if request.path.startswith("/api/"):
                 return jsonify({"error": "admin privileges required"}), 403
@@ -85,10 +112,7 @@ def admin_required(view):
 
 
 def current_user():
-    user_id = session.get("user_id")
-    if not user_id:
-        return None
-    return get_user(int(user_id))
+    return session.get("user")
 
 
 @bp.get("/api/me")
@@ -106,7 +130,7 @@ def client_config():
             "appName": get_config("app/name", "Protohaven Reservations"),
             "oidcEnabled": _oidc_enabled() and not dev_mode,
             "devMode": dev_mode,
-            "loggedIn": bool(session.get("user_id")),
+            "loggedIn": bool(session.get("user")),
         }
     )
 
@@ -195,9 +219,8 @@ def callback():
     if expected_nonce and payload.get("nonce") != expected_nonce:
         return "OIDC nonce mismatch", 400
 
-    user_id = ensure_oidc_user(payload)
     session.clear()
-    session["user_id"] = user_id
+    session["user"] = session_user_from_claims(payload)
     return redirect("/")
 
 
@@ -224,13 +247,11 @@ def dev_login():
         "clearances": [],
         "member": True,
     }
-    # Force admin in dev if the configured role was supplied explicitly.
     if is_admin:
         claims["roles"] = list(set(roles) | {api_role or "Admin"})
-    user_id = ensure_oidc_user(claims)
     session.clear()
-    session["user_id"] = user_id
-    return jsonify({"ok": True, "userId": user_id})
+    session["user"] = session_user_from_claims(claims)
+    return jsonify({"ok": True, "userId": session["user"]["id"]})
 
 
 @bp.post("/auth/logout")

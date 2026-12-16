@@ -1,4 +1,9 @@
-"""Booked Scheduler-compatible API used by api.protohaven.org."""
+"""Booked Scheduler-compatible API used by api.protohaven.org.
+
+Resource data is resolved from the in-memory Airtable resource cache. User and
+group data is intentionally not persisted; endpoints that Booked clients expect
+are retained as compatibility no-ops or derived views.
+"""
 
 from __future__ import annotations
 
@@ -7,26 +12,9 @@ from typing import Any
 from flask import Blueprint, abort, jsonify, request
 
 from .config import as_bool, get_config
-from .db import (
-    create_booked_user,
-    create_resource,
-    delete_resource,
-    delete_user,
-    get_group,
-    get_reservation_by_ref,
-    get_resource,
-    list_groups,
-    list_reservations,
-    list_resources,
-    list_users,
-    parse_dt,
-    set_group_permissions,
-    set_group_users,
-    sync_area_groups,
-    update_booked_user,
-    update_resource,
-)
+from .db import delete_reservation, get_reservation_by_ref, list_reservations, parse_dt
 from .notifications import notify_cancellation
+from .resource_cache import cache as resource_cache
 from .services import make_reservations, validate_reservation_input
 
 bp = Blueprint("booked_api", __name__)
@@ -51,58 +39,52 @@ def protect_booked_api():
     _check_api_key()
 
 
-def _resource_response(resource: dict[str, Any]):
-    return jsonify(resource)
-
-
-def _reservation_payload(reservation: dict[str, Any]) -> dict[str, Any]:
-    return reservation
-
-
 # --------------------------- Resources ---------------------------
 
 
 @bp.route("/Resources/", methods=["GET"])
 def resources_index():
-    sync_area_groups()
-    return jsonify({"resources": list_resources(), "links": [], "message": None})
+    return jsonify(
+        {"resources": resource_cache.list_resources(), "links": [], "message": None}
+    )
 
 
 @bp.route("/Resources/Groups", methods=["GET"])
 def resources_groups():
-    sync_area_groups()
-    groups = list_groups()
-    return jsonify({"groups": groups, "links": [], "message": None})
+    return jsonify({"groups": resource_cache.groups(), "links": [], "message": None})
 
 
 @bp.route("/Resources/<int:resource_id>", methods=["GET"])
 def resource_detail(resource_id: int):
-    resource = get_resource(resource_id)
+    resource = resource_cache.get_resource(resource_id)
     if not resource:
         abort(404)
-    return _resource_response(resource)
+    return jsonify(resource)
 
 
 @bp.route("/Resources/<int:resource_id>", methods=["POST"])
 def resource_update(resource_id: int):
     data = request.get_json(silent=True) or {}
-    resource = update_resource(resource_id, data)
-    if not resource:
+    current = resource_cache.get_resource(resource_id)
+    if not current:
         abort(404)
-    return _resource_response(resource)
+    merged = {**current, **data}
+    merged["resourceId"] = resource_id
+    resource = resource_cache.upsert_resource(merged)
+    return jsonify(resource)
 
 
 @bp.route("/Resources/<int:resource_id>", methods=["DELETE"])
 def resource_delete(resource_id: int):
-    delete_resource(resource_id)
+    resource_cache.delete_resource(resource_id)
     return jsonify({"message": "Resource deleted"})
 
 
 @bp.route("/Resources/", methods=["POST"])
 def resources_create():
     data = request.get_json(silent=True) or {}
-    resource = create_resource(data)
-    return _resource_response(resource)
+    resource = resource_cache.upsert_resource(data)
+    return jsonify(resource)
 
 
 # --------------------------- Reservations ---------------------------
@@ -117,7 +99,7 @@ def reservations_index():
     reservations = list_reservations(
         start=start,
         end=end,
-        user_id=int(user_id) if user_id else None,
+        user_id=str(user_id) if user_id else None,
         resource_id=int(resource_id) if resource_id else None,
     )
     return jsonify(
@@ -131,21 +113,39 @@ def reservations_index():
     )
 
 
+def _automation_user(data: dict[str, Any]) -> dict[str, Any]:
+    user_id = str(data.get("userId") or get_config("booked/automation_user_id", 103))
+    if user_id == str(get_config("booked/automation_user_id", 103)):
+        return {
+            "id": user_id,
+            "sub": user_id,
+            "email": "system@protohaven.org",
+            "name": "System Reservations",
+            "roles": ["Automation"],
+            "isAdmin": True,
+        }
+    return {
+        "id": user_id,
+        "sub": user_id,
+        "email": data.get("email") or f"{user_id}@booked.local",
+        "name": data.get("name") or "Booked API User",
+        "roles": list(data.get("roles") or []),
+        "isAdmin": True,
+    }
+
+
 @bp.route("/Reservations/", methods=["POST"])
 def reservations_create():
     data = request.get_json(silent=True) or {}
     try:
-        resource_ids, start, end = validate_reservation_input(data)
+        resources, start, end = validate_reservation_input(data)
     except (ValueError, TypeError) as exc:
         return jsonify({"errors": [str(exc)], "message": str(exc)}), 400
 
-    # Booked API clients may act as the configured automation user.
-    actor_id = int(data.get("userId") or get_config("booked/automation_user_id", 103))
-
     try:
         reservations = make_reservations(
-            user_id=actor_id,
-            resource_ids=resource_ids,
+            user=_automation_user(data),
+            resources=resources,
             start=start,
             end=end,
             title=str(data.get("title") or "Reservation"),
@@ -176,68 +176,55 @@ def reservation_detail(reference_number: str):
 
 @bp.route("/Reservations/<reference_number>", methods=["DELETE"])
 def reservation_delete(reference_number: str):
-    reservation = get_reservation_by_ref(reference_number)
-    if not reservation:
-        abort(404)
-    from .db import delete_reservation
-
     deleted = delete_reservation(reference_number)
-    if deleted:
-        notify_cancellation(deleted)
+    if not deleted:
+        abort(404)
+    notify_cancellation(deleted)
     return jsonify({"message": "Reservation deleted"})
 
 
-# --------------------------- Users ---------------------------
+# --------------------------- Users (session-only; no storage) ---------------------------
 
 
 @bp.route("/Users/", methods=["GET"])
 def users_index():
-    return jsonify({"users": list_users(), "links": [], "message": None})
+    return jsonify({"users": [], "links": [], "message": None})
 
 
 @bp.route("/Users/", methods=["POST"])
 def users_create():
-    data = request.get_json(silent=True) or {}
-    user_id, errors = create_booked_user(data)
-    if errors:
-        return jsonify({"errors": errors, "message": "; ".join(errors)})
-    return jsonify({"userId": user_id, "message": None})
+    return jsonify(
+        {
+            "errors": ["User storage is disabled; users are session-local"],
+            "message": "User storage is disabled",
+        }
+    )
 
 
 @bp.route("/Users/<int:user_id>", methods=["GET"])
 def user_detail(user_id: int):
-    from .db import get_user
-
-    user = get_user(user_id)
-    if not user:
-        abort(404)
-    return jsonify(user)
+    del user_id
+    abort(404, "User storage is disabled")
 
 
 @bp.route("/Users/<int:user_id>", methods=["POST"])
 def user_update(user_id: int):
-    data = request.get_json(silent=True) or {}
-    update_booked_user(user_id, data)
-    from .db import get_user
-
-    user = get_user(user_id)
-    if not user:
-        abort(404)
-    return jsonify(user)
+    del user_id
+    return jsonify({"message": "User storage is disabled"})
 
 
 @bp.route("/Users/<int:user_id>", methods=["DELETE"])
 def user_delete(user_id: int):
-    delete_user(user_id)
-    return jsonify({"message": "User deleted"})
+    del user_id
+    return jsonify({"message": "User storage is disabled"})
 
 
-# --------------------------- Groups ---------------------------
+# --------------------------- Groups (derived from resource cache) ---------------------------
 
 
 @bp.route("/Groups/<int:group_id>", methods=["GET"])
 def group_detail(group_id: int):
-    group = get_group(group_id)
+    group = resource_cache.group(group_id)
     if not group:
         abort(404)
     return jsonify(group)
@@ -245,15 +232,17 @@ def group_detail(group_id: int):
 
 @bp.route("/Groups/<int:group_id>/Permissions", methods=["POST"])
 def group_permissions_update(group_id: int):
-    data = request.get_json(silent=True) or {}
-    permissions = data.get("permissions") or []
-    set_group_permissions(group_id, [int(p) for p in permissions])
-    return jsonify(get_group(group_id))
+    # Permissions are derived from the resource cache; no persistent group data.
+    group = resource_cache.group(group_id)
+    if not group:
+        abort(404)
+    return jsonify(group)
 
 
 @bp.route("/Groups/<int:group_id>/Users", methods=["POST"])
 def group_users_update(group_id: int):
-    data = request.get_json(silent=True) or {}
-    user_ids = data.get("userIds") or []
-    set_group_users(group_id, [int(uid) for uid in user_ids])
-    return jsonify(get_group(group_id))
+    # Users are session-local; no persistent group membership exists.
+    group = resource_cache.group(group_id)
+    if not group:
+        abort(404)
+    return jsonify(group)
