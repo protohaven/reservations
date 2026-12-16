@@ -41,6 +41,23 @@ services:
     volumes:
       - reservations_data:/data
     restart: unless-stopped
+    develop:
+      watch:
+        - action: sync+restart
+          path: ./backend
+          target: /app/backend
+        - action: sync+restart
+          path: ./config.yaml
+          target: /app/config.yaml
+        - action: sync+restart
+          path: ./.env.default
+          target: /app/.env.default
+        - action: rebuild
+          path: ./frontend/src
+        - action: rebuild
+          path: ./frontend/package.json
+        - action: rebuild
+          path: ./frontend/package-lock.json
 
 volumes:
   reservations_data:
