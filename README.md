@@ -3,7 +3,7 @@
 Self-hosted scheduling for Protohaven tools and areas, with a Booked
 Scheduler-compatible API for `api.protohaven.org`.
 
-- Flask + Svelte + SQLite
+- Flask + SvelteKit + SQLite
 - OIDC sign-in via `~/protohaven_api/oidc_service`
 - Booked-compatible `/Resources`, `/Reservations`, and `/Groups` endpoints
 - Tool and area reservations, per-user limits, email reminders/cancellations
@@ -24,7 +24,7 @@ the development sign-in form.
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cd frontend && npm install && npm run build && cd ..
-cp -r frontend/dist/* backend/static/
+cp -r frontend/build/* backend/static/
 SQLITE_PATH=reservations.db AUTH_DEV_MODE=true .venv/bin/python -m backend
 ```
 
@@ -65,7 +65,7 @@ Groups are derived from cached resource areas; users are session-local. Point
 at this service, and keep the custom attribute IDs (`area`, `tool_code`,
 `clearance_code`) aligned.
 
-The Svelte frontend uses session-authenticated `/api/*` routes for auth,
+The SvelteKit frontend uses session-authenticated `/api/*` routes for auth,
 resources, areas, and reservations.
 
 ## Airtable resources

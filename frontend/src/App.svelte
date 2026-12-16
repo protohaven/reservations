@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { api } from './lib/api.js';
+  import { api } from '$lib/api.js';
 
   let loading = true;
   let config = null;
@@ -262,63 +262,64 @@
 </svelte:head>
 
 {#if loading}
-  <div class="shell">
-    <p class="muted">Loading reservations...</p>
+  <div class="container py-4">
+    <p class="text-muted">Loading reservations...</p>
   </div>
 {:else if !me}
-  <div class="login-wrap">
-    <div class="login-card">
-      <h1>{config?.appName || 'Protohaven Reservations'}</h1>
-      <p class="muted">Sign in to reserve tools and areas.</p>
+  <div class="min-vh-100 d-flex align-items-center justify-content-center bg-primary p-3">
+    <div class="card shadow-lg p-4" style="width: min(440px, 100%);">
+      <h1 class="h2">{config?.appName || 'Protohaven Reservations'}</h1>
+      <p class="text-muted">Sign in to reserve tools and areas.</p>
       {#if config?.devMode}
-        <div class="dev-login">
-          <label>Email
-            <input type="email" bind:value={devLogin.email} placeholder="member@example.org" />
-          </label>
-          <label>Name
-            <input type="text" bind:value={devLogin.name} placeholder="Ada Lovelace" />
-          </label>
-          <label>Roles (comma separated)
-            <input type="text" bind:value={devLogin.roles} placeholder="Admin" />
-          </label>
-          <button class="primary" on:click={devLoginSubmit}>Dev sign in</button>
+        <div class="vstack gap-3 my-3">
+          <div>
+            <label class="form-label" for="dev-email">Email</label>
+            <input id="dev-email" class="form-control" type="email" bind:value={devLogin.email} placeholder="member@example.org" />
+          </div>
+          <div>
+            <label class="form-label" for="dev-name">Name</label>
+            <input id="dev-name" class="form-control" type="text" bind:value={devLogin.name} placeholder="Ada Lovelace" />
+          </div>
+          <div>
+            <label class="form-label" for="dev-roles">Roles (comma separated)</label>
+            <input id="dev-roles" class="form-control" type="text" bind:value={devLogin.roles} placeholder="Admin" />
+          </div>
+          <button class="btn btn-primary" on:click={devLoginSubmit}>Dev sign in</button>
         </div>
       {:else}
-        <button class="primary" on:click={login}>Sign in with OIDC</button>
+        <button class="btn btn-primary" on:click={login}>Sign in with OIDC</button>
       {/if}
-      {#if error}<p class="error">{error}</p>{/if}
+      {#if error}<p class="text-danger mt-3 mb-0">{error}</p>{/if}
     </div>
   </div>
 {:else}
-  <div class="shell">
-    <header>
+  <div class="container py-4">
+    <header class="d-flex justify-content-between align-items-start mb-4">
       <div>
-        <h1>{config?.appName || 'Reservations'}</h1>
-        <p class="muted">Signed in as {me.email} {admin ? '• Admin' : ''}</p>
+        <h1 class="h2 text-primary mb-1">{config?.appName || 'Reservations'}</h1>
+        <p class="text-muted mb-0">Signed in as {me.email} {admin ? '• Admin' : ''}</p>
       </div>
-      <div class="header-actions">
-        <button class="ghost" on:click={logout}>Sign out</button>
-      </div>
+      <button class="btn btn-outline-secondary" on:click={logout}>Sign out</button>
     </header>
 
-    {#if error}<div class="banner error">{error}</div>{/if}
-    {#if message}<div class="banner success">{message}</div>{/if}
+    {#if error}<div class="alert alert-danger">{error}</div>{/if}
+    {#if message}<div class="alert alert-success">{message}</div>{/if}
 
-    <nav class="tabs">
-      <button class:active={tab === 'calendar'} on:click={() => tab = 'calendar'}>Calendar</button>
-      <button class:active={tab === 'list'} on:click={() => tab = 'list'}>Reservations</button>
-      <button class:active={tab === 'new'} on:click={() => tab = 'new'}>New reservation</button>
+    <ul class="nav nav-tabs mb-4">
+      <li class="nav-item"><button class="nav-link" class:active={tab === 'calendar'} on:click={() => tab = 'calendar'}>Calendar</button></li>
+      <li class="nav-item"><button class="nav-link" class:active={tab === 'list'} on:click={() => tab = 'list'}>Reservations</button></li>
+      <li class="nav-item"><button class="nav-link" class:active={tab === 'new'} on:click={() => tab = 'new'}>New reservation</button></li>
       {#if admin}
-        <button class:active={tab === 'admin'} on:click={() => tab = 'admin'}>Resources</button>
+        <li class="nav-item"><button class="nav-link" class:active={tab === 'admin'} on:click={() => tab = 'admin'}>Resources</button></li>
       {/if}
-    </nav>
+    </ul>
 
     {#if tab === 'calendar'}
-      <section class="card">
-        <div class="calendar-toolbar">
-          <button class="ghost" on:click={() => changeMonth(-1)}>‹ Previous</button>
-          <h2>{monthLabel()}</h2>
-          <button class="ghost" on:click={() => changeMonth(1)}>Next ›</button>
+      <section class="card shadow-sm p-3">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+          <button class="btn btn-outline-secondary" on:click={() => changeMonth(-1)}>‹ Previous</button>
+          <h2 class="h4 mb-0">{monthLabel()}</h2>
+          <button class="btn btn-outline-secondary" on:click={() => changeMonth(1)}>Next ›</button>
         </div>
         <div class="calendar-grid day-head">
           {#each ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as d}
@@ -331,7 +332,7 @@
               <div class="day-number">{cell.date.getDate()}</div>
               <div class="day-reservations">
                 {#each cell.reservations.slice(0, 3) as r}
-                  <div class="cal-event" style={`background:${r.resource?.color || '#3b82f6'}`} title={r.title}>
+                  <div class="cal-event" style={`background:${r.resource?.color || '#68c8e1'}`} title={r.title}>
                     {fmtTime(r.startDate)} {r.title}
                   </div>
                 {/each}
@@ -343,28 +344,28 @@
           {/each}
         </div>
         {#if admin}
-          <label class="inline-check">
-            <input type="checkbox" bind:checked={allReservations} on:change={loadReservations} />
-            Show all reservations
-          </label>
+          <div class="form-check mt-3">
+            <input class="form-check-input" type="checkbox" id="show-all" bind:checked={allReservations} on:change={loadReservations} />
+            <label class="form-check-label" for="show-all">Show all reservations</label>
+          </div>
         {/if}
       </section>
     {:else if tab === 'list'}
-      <section class="card">
-        <div class="section-head">
-          <h2>Reservations</h2>
+      <section class="card shadow-sm p-3">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+          <h2 class="h4 mb-0">Reservations</h2>
           {#if admin}
-            <label class="inline-check">
-              <input type="checkbox" bind:checked={allReservations} on:change={loadReservations} />
-              Show all reservations
-            </label>
+            <div class="form-check">
+              <input class="form-check-input" type="checkbox" id="show-all-list" bind:checked={allReservations} on:change={loadReservations} />
+              <label class="form-check-label" for="show-all-list">Show all reservations</label>
+            </div>
           {/if}
         </div>
         {#if reservations.length === 0}
-          <p class="muted">No reservations in this month.</p>
+          <p class="text-muted">No reservations in this month.</p>
         {:else}
-          <div class="table-wrap">
-            <table>
+          <div class="table-responsive">
+            <table class="table table-hover align-middle">
               <thead>
                 <tr>
                   <th>When</th>
@@ -383,7 +384,7 @@
                     <td>{r.resource?.area || ''}</td>
                     <td>{r.title}</td>
                     {#if admin}<td>{r.user?.email || r.userId}</td>{/if}
-                    <td><button class="danger small" on:click={() => cancelReservation(r.referenceNumber)}>Cancel</button></td>
+                    <td class="text-end"><button class="btn btn-sm btn-outline-danger" on:click={() => cancelReservation(r.referenceNumber)}>Cancel</button></td>
                   </tr>
                 {/each}
               </tbody>
@@ -392,86 +393,94 @@
         {/if}
       </section>
     {:else if tab === 'new'}
-      <section class="card narrow">
-        <h2>New reservation</h2>
-        <div class="form-grid">
-          <label>Reserve by
-            <select bind:value={form.mode}>
+      <section class="card shadow-sm p-3 mx-auto" style="max-width: 640px;">
+        <h2 class="h4">New reservation</h2>
+        <div class="vstack gap-3">
+          <div>
+            <label class="form-label" for="form-mode">Reserve by</label>
+            <select id="form-mode" class="form-select" bind:value={form.mode}>
               <option value="tool">Tool</option>
               <option value="area">Area (all tools)</option>
             </select>
-          </label>
+          </div>
           {#if form.mode === 'area'}
-            <label>Area
-              <select bind:value={form.area}>
+            <div>
+              <label class="form-label" for="form-area">Area</label>
+              <select id="form-area" class="form-select" bind:value={form.area}>
                 <option value="">Select area...</option>
                 {#each areas as a}
                   <option value={a.name}>{a.name}</option>
                 {/each}
               </select>
-            </label>
+            </div>
             {#if selectedArea}
-              <p class="muted">This will create reservations for {selectedArea.resources.length} tool(s): {selectedArea.resources.map(r => r.name).join(', ')}</p>
+              <p class="text-muted">This will create reservations for {selectedArea.resources.length} tool(s): {selectedArea.resources.map(r => r.name).join(', ')}</p>
               {#if selectedArea.resources.some((r) => r.imageUrl)}
-                <div class="thumb-strip">
+                <div class="d-flex flex-wrap gap-2">
                   {#each selectedArea.resources.filter((r) => r.imageUrl) as r}
-                    <figure class="tool-thumb small">
-                      <img src={r.imageUrl} alt={r.name} />
-                      <figcaption>{r.name}</figcaption>
+                    <figure class="card p-2 mb-0" style="width: 110px;">
+                      <img class="card-img-top rounded" style="height: 74px; object-fit: cover;" src={r.imageUrl} alt={r.name} />
+                      <figcaption class="small text-muted">{r.name}</figcaption>
                     </figure>
                   {/each}
                 </div>
               {/if}
             {/if}
           {:else}
-            <label>Tool
-              <select bind:value={form.resourceId}>
+            <div>
+              <label class="form-label" for="form-tool">Tool</label>
+              <select id="form-tool" class="form-select" bind:value={form.resourceId}>
                 <option value="">Select tool...</option>
                 {#each resources as r}
                   <option value={r.resourceId}>{r.name}</option>
                 {/each}
               </select>
-            </label>
+            </div>
             {#if selectedResource?.imageUrl}
-              <div class="tool-thumb">
-                <img src={selectedResource.imageUrl} alt={selectedResource.name} />
+              <div class="d-flex align-items-center gap-3 p-2 border rounded bg-light">
+                <img class="rounded" style="width: 72px; height: 72px; object-fit: cover;" src={selectedResource.imageUrl} alt={selectedResource.name} />
                 <div>
                   <strong>{selectedResource.name}</strong>
-                  <p class="muted">{selectedResource.area || ''}</p>
+                  <div class="text-muted">{selectedResource.area || ''}</div>
                 </div>
               </div>
             {/if}
           {/if}
-          <label>Date
-            <input type="date" bind:value={form.date} />
-          </label>
-          <div class="two-col">
-            <label>Start
-              <input type="time" bind:value={form.start} />
-            </label>
-            <label>End
-              <input type="time" bind:value={form.end} />
-            </label>
+          <div>
+            <label class="form-label" for="form-date">Date</label>
+            <input id="form-date" class="form-control" type="date" bind:value={form.date} />
           </div>
-          <label>Title
-            <input type="text" bind:value={form.title} placeholder="What are you making?" />
-          </label>
-          <label>Description
-            <textarea bind:value={form.description} rows="3" placeholder="Optional notes"></textarea>
-          </label>
-          <button class="primary" disabled={submitting} on:click={submitReservation}>
+          <div class="row g-3">
+            <div class="col">
+              <label class="form-label" for="form-start">Start</label>
+              <input id="form-start" class="form-control" type="time" bind:value={form.start} />
+            </div>
+            <div class="col">
+              <label class="form-label" for="form-end">End</label>
+              <input id="form-end" class="form-control" type="time" bind:value={form.end} />
+            </div>
+          </div>
+          <div>
+            <label class="form-label" for="form-title">Title</label>
+            <input id="form-title" class="form-control" type="text" bind:value={form.title} placeholder="What are you making?" />
+          </div>
+          <div>
+            <label class="form-label" for="form-description">Description</label>
+            <textarea id="form-description" class="form-control" bind:value={form.description} rows="3" placeholder="Optional notes"></textarea>
+          </div>
+          <button class="btn btn-primary" disabled={submitting} on:click={submitReservation}>
             {submitting ? 'Creating...' : 'Create reservation'}
           </button>
         </div>
       </section>
     {:else if tab === 'admin' && admin}
-      <section class="card">
-        <div class="section-head">
-          <h2>Resources</h2>
-          <span class="muted">{resources.length} resource(s)</span>
+      <section class="card shadow-sm p-3">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+          <h2 class="h4 mb-0">Resources</h2>
+          <span class="text-muted">{resources.length} resource(s)</span>
         </div>
-        <div class="table-wrap">
-          <table>
+        <div class="table-responsive">
+          <table class="table table-hover align-middle">
             <thead>
               <tr>
                 <th>Name</th>
@@ -487,9 +496,9 @@
                   <td>{r.name}</td>
                   <td>{r.area || ''}</td>
                   <td>{r.toolCode || ''}</td>
-                  <td><span class:available={Number(r.statusId) === 1}>{Number(r.statusId) === 1 ? 'Available' : 'Unavailable'}</span></td>
-                  <td>
-                    <button class="small" on:click={() => toggleResource(r)}>
+                  <td><span class="badge" class:bg-success={Number(r.statusId) === 1} class:bg-secondary={Number(r.statusId) !== 1}>{Number(r.statusId) === 1 ? 'Available' : 'Unavailable'}</span></td>
+                  <td class="text-end">
+                    <button class="btn btn-sm btn-outline-secondary" on:click={() => toggleResource(r)}>
                       {Number(r.statusId) === 1 ? 'Mark unavailable' : 'Mark available'}
                     </button>
                   </td>
@@ -502,3 +511,44 @@
     {/if}
   </div>
 {/if}
+
+<style>
+  .calendar-grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    border-left: 1px solid #dee2e6;
+    border-top: 1px solid #dee2e6;
+  }
+  .day-head .day-name {
+    padding: 0.5rem;
+    text-align: center;
+    font-weight: 600;
+    color: #6c757d;
+    background: #f8f9fa;
+    border-right: 1px solid #dee2e6;
+  }
+  .day-cell {
+    min-height: 96px;
+    border-right: 1px solid #dee2e6;
+    border-bottom: 1px solid #dee2e6;
+    padding: 0.3rem;
+    cursor: pointer;
+    overflow: hidden;
+  }
+  .day-cell:hover { background: #f8f9fa; }
+  .day-cell.outside { background: #f8f9fa; color: #adb5bd; }
+  .day-cell.today { box-shadow: inset 0 0 0 2px var(--bs-primary, #68c8e1); }
+  .day-number { font-size: 0.8rem; margin-bottom: 0.25rem; }
+  .day-reservations { display: flex; flex-direction: column; gap: 0.2rem; }
+  .cal-event {
+    color: #fff;
+    font-size: 0.7rem;
+    line-height: 1.25;
+    padding: 0.12rem 0.3rem;
+    border-radius: 4px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .more { font-size: 0.7rem; color: #6c757d; }
+</style>

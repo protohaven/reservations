@@ -3,7 +3,8 @@ __pycache__
 *.pyc
 .pytest_cache
 frontend/node_modules
-frontend/dist
+frontend/build
+frontend/.svelte-kit
 venv
 .venv
 data
