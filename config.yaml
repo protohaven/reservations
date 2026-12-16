@@ -1,5 +1,7 @@
 general:
   log_level: ${LOG_LEVEL:-INFO}
+  db_mode: ${DB_MODE:-nocodb}
+  resource_refresh_seconds: ${RESOURCE_REFRESH_SECONDS:-300}
 
 app:
   name: ${APP_NAME:-Protohaven Reservations}
@@ -73,9 +75,18 @@ email:
     include_admins: ${CANCELLATION_INCLUDE_ADMINS:-true}
     admin_emails: ${CANCELLATION_ADMIN_EMAILS:-}
 
+nocodb:
+  requests:
+    url: ${NOCODB_URL:-http://localhost:9090}
+    token: ${NOCODB_TOKEN:-}
+  data:
+    tools_and_equipment:
+      base_id: ${NOCODB_TOOLS_AND_EQUIPMENT_BASE_ID:-pnooicpn486i8zt}
+      areas: ${NOCODB_AREAS_TABLE:-mkb05bg2fnjp5af}
+      tools: ${NOCODB_TOOLS_TABLE:-m70mnnu12pnc5fx}
+
 airtable:
   enabled: ${AIRTABLE_ENABLED:-false}
-  refresh_seconds: ${AIRTABLE_REFRESH_SECONDS:-300}
   token: ${AIRTABLE_TOKEN:-}
   base_id: ${AIRTABLE_BASE_ID:-}
   tables:

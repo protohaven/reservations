@@ -1,13 +1,15 @@
-"""Airtable adapter for the in-memory resource cache.
+"""Resource adapter for the in-memory resource cache.
 
-This module is called by the scheduler during normal operation; it has no
-command-line entry point.
+Reads tools and areas from NocoDB in development or Airtable in production,
+based on ``general/db_mode``. This module is called by the scheduler during
+normal operation and has no command-line entry point.
 """
 
 from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import urljoin
 
 import requests
 
@@ -17,8 +19,9 @@ from ..resource_cache import cache as resource_cache
 log = logging.getLogger("adapter.airtable")
 
 
-def _airtable_url(base_id: str, table: str) -> str:
-    return f"https://api.airtable.com/v0/{base_id}/{table}"
+def db_mode() -> str:
+    """Return the configured resource database backend."""
+    return str(get_config("general/db_mode", "nocodb")).strip().lower()
 
 
 def _airtable_headers() -> dict[str, str]:
@@ -28,9 +31,9 @@ def _airtable_headers() -> dict[str, str]:
     }
 
 
-def _fetch_table(table: str) -> list[dict[str, Any]]:
+def _fetch_airtable_table(table: str) -> list[dict[str, Any]]:
     base_id = get_config("airtable/base_id")
-    url = _airtable_url(str(base_id), table)
+    url = f"https://api.airtable.com/v0/{base_id}/{table}"
     headers = _airtable_headers()
     records: list[dict[str, Any]] = []
     offset = None
@@ -48,11 +51,43 @@ def _fetch_table(table: str) -> list[dict[str, Any]]:
     return records
 
 
-def _linked_name(value: Any, area_by_id: dict[str, str]) -> str:
+def _fetch_nocodb_table(base_id: str, table: str) -> list[dict[str, Any]]:
+    base_url = str(get_config("nocodb/requests/url")).rstrip("/")
+    url = f"{base_url}/api/v3/data/{base_id}/{table}/records"
+    headers = {
+        "xc-token": str(get_config("nocodb/requests/token") or ""),
+        "Accept": "application/json",
+    }
+    records: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    while url:
+        if url in seen:
+            raise RuntimeError(f"NocoDB pagination did not advance for {url}")
+        seen.add(url)
+        resp = requests.get(url, headers=headers, timeout=30)
+        resp.raise_for_status()
+        data = resp.json()
+        records.extend(data.get("records", data.get("list", [])))
+        next_url = data.get("next")
+        url = urljoin(url, next_url) if next_url else None
+    return records
+
+
+def _linked_name(value: Any, name_by_id: dict[str, str]) -> str:
+    """Return a linked record's display name for Airtable or NocoDB shapes."""
+    if isinstance(value, dict):
+        record_id = value.get("id")
+        if record_id is not None and str(record_id) in name_by_id:
+            return name_by_id[str(record_id)]
+        return str(value.get("title") or value.get("name") or record_id or "")
     if isinstance(value, list):
-        names = [area_by_id.get(str(item), str(item)) for item in value]
+        names = []
+        for item in value:
+            name = _linked_name(item, name_by_id)
+            if name:
+                names.append(name)
         return names[0] if names else ""
-    return area_by_id.get(str(value), str(value or ""))
+    return name_by_id.get(str(value), str(value or ""))
 
 
 def _field(record: dict[str, Any], key: str, default: Any = None) -> Any:
@@ -65,8 +100,8 @@ def _scalar(value: Any) -> Any:
     return value
 
 
-def _attachment_url(value: Any) -> str:
-    """Return a displayable URL from an Airtable attachment field."""
+def _attachment_url(value: Any, base_url: str = "") -> str:
+    """Return a displayable URL from an Airtable/NocoDB attachment field."""
     if isinstance(value, str):
         return value.strip()
     if not isinstance(value, list) or not value:
@@ -77,39 +112,26 @@ def _attachment_url(value: Any) -> str:
     if not isinstance(first, dict):
         return ""
     thumbs = first.get("thumbnails") or {}
-    return str(
+    url = str(
         thumbs.get("large", {}).get("url")
         or thumbs.get("full", {}).get("url")
         or first.get("url")
         or ""
     )
+    if url:
+        return url
+    path = first.get("path")
+    if path and base_url:
+        return f"{base_url.rstrip('/')}/{str(path).lstrip('/')}"
+    return ""
 
 
-def sync_airtable() -> list[str]:
-    """Load Airtable areas and tools into the in-memory resource cache."""
-    if not as_bool(get_config("airtable/enabled"), default=False) and not get_config(
-        "airtable/token"
-    ):
-        raise RuntimeError(
-            "Airtable is not configured (set airtable/enabled=true and airtable/token)"
-        )
-
-    log.info("Fetching Airtable areas...")
-    areas_raw = _fetch_table(str(get_config("airtable/tables/areas")))
-    area_field_name = str(get_config("airtable/fields/areas/name", "Name"))
-    area_color_field = str(get_config("airtable/fields/areas/color", "Color"))
-    area_by_id = {
-        record["id"]: str(_field(record, area_field_name) or record["id"])
-        for record in areas_raw
-    }
-    area_colors = {
-        area_by_id[record["id"]]: _field(record, area_color_field)
-        for record in areas_raw
-        if _field(record, area_color_field)
-    }
-
-    log.info("Fetching Airtable tools...")
-    tools_raw = _fetch_table(str(get_config("airtable/tables/tools")))
+def _sync_tools(
+    tools_raw: list[dict[str, Any]],
+    area_by_id: dict[str, str],
+    area_colors: dict[str, str],
+    image_base_url: str,
+) -> list[str]:
     tool_name_field = str(get_config("airtable/fields/tools/name", "Tool Name"))
     tool_area_field = str(get_config("airtable/fields/tools/area", "Shop Area"))
     tool_code_field = str(get_config("airtable/fields/tools/tool_code", "Tool Code"))
@@ -142,7 +164,7 @@ def sync_airtable() -> list[str]:
         )
         clearance = _linked_name(_field(record, clearance_field), {}) or ""
         color = area_colors.get(area) or ""
-        image_url = _attachment_url(_field(record, image_field))
+        image_url = _attachment_url(_field(record, image_field), image_base_url)
         name = f"{area} - {tool_name}"
 
         resource_id = _scalar(_field(record, booked_id_field))
@@ -198,6 +220,52 @@ def sync_airtable() -> list[str]:
             log.info("Unchanged %s", name)
 
     return changes
+
+
+def sync_resources() -> list[str]:
+    """Load areas and tools into the in-memory resource cache."""
+    mode = db_mode()
+    if mode == "airtable":
+        if not as_bool(get_config("airtable/enabled"), default=False) or not get_config(
+            "airtable/token"
+        ):
+            raise RuntimeError(
+                "Airtable is not configured (set airtable/enabled=true and airtable/token)"
+            )
+        areas_raw = _fetch_airtable_table(str(get_config("airtable/tables/areas")))
+        tools_raw = _fetch_airtable_table(str(get_config("airtable/tables/tools")))
+        image_base_url = ""
+        log.info(
+            "Loaded %d areas and %d tools from Airtable", len(areas_raw), len(tools_raw)
+        )
+    elif mode == "nocodb":
+        base_id = str(get_config("nocodb/data/tools_and_equipment/base_id"))
+        areas_table = str(get_config("nocodb/data/tools_and_equipment/areas"))
+        tools_table = str(get_config("nocodb/data/tools_and_equipment/tools"))
+        if not base_id or not areas_table or not tools_table:
+            raise RuntimeError("NocoDB tools_and_equipment data IDs are not configured")
+        areas_raw = _fetch_nocodb_table(base_id, areas_table)
+        tools_raw = _fetch_nocodb_table(base_id, tools_table)
+        image_base_url = str(get_config("nocodb/requests/url")).rstrip("/")
+        log.info(
+            "Loaded %d areas and %d tools from NocoDB", len(areas_raw), len(tools_raw)
+        )
+    else:
+        raise RuntimeError(f"Unsupported resource database mode: {mode}")
+
+    area_field_name = str(get_config("airtable/fields/areas/name", "Name"))
+    area_by_id = {
+        record["id"]: str(_field(record, area_field_name) or record["id"])
+        for record in areas_raw
+    }
+    area_color_field = str(get_config("airtable/fields/areas/color", "Color"))
+    area_colors = {
+        area_by_id[record["id"]]: _field(record, area_color_field)
+        for record in areas_raw
+        if _field(record, area_color_field)
+    }
+
+    return _sync_tools(tools_raw, area_by_id, area_colors, image_base_url)
 
 
 def _resource_changed(resource: dict[str, Any], payload: dict[str, Any]) -> bool:

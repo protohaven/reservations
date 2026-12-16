@@ -5,6 +5,8 @@ services:
       - "8000:8000"
     environment:
       LOG_LEVEL: INFO
+      DB_MODE: nocodb
+      RESOURCE_REFRESH_SECONDS: "300"
       APP_NAME: Protohaven Reservations
       SESSION_SECRET: dev-secret-change-me
       SQLITE_PATH: /data/reservations.db
@@ -32,6 +34,11 @@ services:
       REMINDER_HOURS_BEFORE: "24"
       CANCELLATION_EMAIL_ENABLED: "true"
       CANCELLATION_INCLUDE_ADMINS: "true"
+      NOCODB_URL: http://nocodb_frontend:8080
+      NOCODB_TOKEN: LjsLEB_Iyi_BVk2fO26X5LJOI-hCnw7k4jIC4G7r # pragma: allowlist secret
+      NOCODB_TOOLS_AND_EQUIPMENT_BASE_ID: pnooicpn486i8zt
+      NOCODB_AREAS_TABLE: mkb05bg2fnjp5af
+      NOCODB_TOOLS_TABLE: m70mnnu12pnc5fx
       AIRTABLE_ENABLED: "false"
       # OIDC configuration (used when AUTH_DEV_MODE=false)
       OIDC_ISSUER: ""
@@ -41,6 +48,9 @@ services:
     volumes:
       - reservations_data:/data
     restart: unless-stopped
+    depends_on:
+      nocodb_frontend:
+        condition: service_healthy
     develop:
       watch:
         - action: sync+restart
@@ -59,5 +69,41 @@ services:
         - action: rebuild
           path: ./frontend/package-lock.json
 
+  nocodb_frontend:
+    image: nocodb/nocodb:latest
+    ports:
+      - "9090:8080"
+    volumes:
+      - nc_data:/usr/app/data
+    environment:
+      NC_DB: "pg://nocodb_db:5432?u=postgres&p=password&d=root_db"
+      NC_DISABLE_TELE: "true"
+    restart: unless-stopped
+    depends_on:
+      nocodb_db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080"]
+      interval: 10s
+      retries: 10
+      timeout: 2s
+
+  nocodb_db:
+    image: postgres:16.6
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    environment:
+      POSTGRES_DB: root_db
+      POSTGRES_PASSWORD: password # pragma: allowlist secret
+      POSTGRES_USER: postgres
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d root_db"]
+      interval: 10s
+      retries: 10
+      timeout: 2s
+
 volumes:
   reservations_data:
+  nc_data:
+  pg_data:

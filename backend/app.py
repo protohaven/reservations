@@ -34,10 +34,10 @@ def create_app() -> Flask:
         changes = refresh_resources()
         if changes:
             logging.getLogger(__name__).info(
-                "Airtable resource cache loaded (%d changes)", len(changes)
+                "Resource cache loaded (%d changes)", len(changes)
             )
-    except Exception:  # pragma: no cover - Airtable is optional at startup
-        logging.getLogger(__name__).exception("Initial Airtable resource load failed")
+    except Exception:  # pragma: no cover - resource source is optional at startup
+        logging.getLogger(__name__).exception("Initial resource cache load failed")
 
     app.register_blueprint(auth.bp)
     app.register_blueprint(api.bp)

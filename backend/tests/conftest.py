@@ -10,6 +10,8 @@ except FileNotFoundError:
 
 os.environ["SQLITE_PATH"] = _TMP_DB
 os.environ["AUTH_DEV_MODE"] = "true"
+os.environ["DB_MODE"] = "airtable"
+os.environ["AIRTABLE_ENABLED"] = "false"
 os.environ["EMAIL_BACKEND"] = "console"
 os.environ["REMINDERS_ENABLED"] = "false"
 os.environ["CANCELLATION_EMAIL_ENABLED"] = "false"

@@ -26,9 +26,8 @@
     const d = new Date();
     d.setDate(d.getDate() + 1);
     return {
-      mode: 'tool',
       area: '',
-      resourceId: '',
+      resourceIds: [],
       date: isoDate(d),
       start: '10:00',
       end: '12:00',
@@ -103,7 +102,8 @@
   $: calendarCells = buildCalendar(viewYear, viewMonth, reservations);
   $: selectedArea = areas.find((a) => a.name === form.area) || null;
   $: selectableResources = resources.filter((r) => !form.area || r.area === form.area);
-  $: selectedResource = resources.find((r) => String(r.resourceId) === String(form.resourceId)) || null;
+  $: selectedResourceIds = (form.resourceIds || []).map(String);
+  $: selectedResources = resources.filter((r) => selectedResourceIds.includes(String(r.resourceId)));
 
   async function loadMe() {
     try {
@@ -198,12 +198,8 @@
       error = 'End time must be after start time';
       return;
     }
-    if (form.mode === 'tool' && !form.resourceId) {
-      error = 'Select a tool';
-      return;
-    }
-    if (form.mode === 'area' && !form.area) {
-      error = 'Select an area';
+    if (!form.area && (!form.resourceIds || form.resourceIds.length === 0)) {
+      error = 'Select an area or at least one tool';
       return;
     }
     submitting = true;
@@ -214,10 +210,10 @@
         startDateTime,
         endDateTime
       };
-      if (form.mode === 'area') {
+      if (form.area) {
         payload.area = form.area;
       } else {
-        payload.resourceId = Number(form.resourceId);
+        payload.resourceIds = (form.resourceIds || []).map(Number);
       }
       const data = await api.post('/api/reservations', payload);
       message = `Reservation created (${data.reservations.length} resource(s))`;
@@ -261,6 +257,25 @@
   <title>{config?.appName || 'Protohaven Reservations'}</title>
 </svelte:head>
 
+<div class="toast-container position-fixed top-0 end-0 p-3" style="z-index: 1080;">
+  {#if message}
+    <div class="toast show align-items-center text-bg-success border-0" role="alert" aria-live="assertive" aria-atomic="true">
+      <div class="d-flex">
+        <div class="toast-body">{message}</div>
+        <button type="button" class="btn-close btn-close-white me-2 m-auto" aria-label="Close" on:click={() => message = ''}></button>
+      </div>
+    </div>
+  {/if}
+  {#if error}
+    <div class="toast show align-items-center text-bg-danger border-0" role="alert" aria-live="assertive" aria-atomic="true">
+      <div class="d-flex">
+        <div class="toast-body">{error}</div>
+        <button type="button" class="btn-close btn-close-white me-2 m-auto" aria-label="Close" on:click={() => error = ''}></button>
+      </div>
+    </div>
+  {/if}
+</div>
+
 {#if loading}
   <div class="container py-4">
     <p class="text-muted">Loading reservations...</p>
@@ -289,7 +304,6 @@
       {:else}
         <button class="btn btn-primary" on:click={login}>Sign in with OIDC</button>
       {/if}
-      {#if error}<p class="text-danger mt-3 mb-0">{error}</p>{/if}
     </div>
   </div>
 {:else}
@@ -301,9 +315,6 @@
       </div>
       <button class="btn btn-outline-secondary" on:click={logout}>Sign out</button>
     </header>
-
-    {#if error}<div class="alert alert-danger">{error}</div>{/if}
-    {#if message}<div class="alert alert-success">{message}</div>{/if}
 
     <ul class="nav nav-tabs mb-4">
       <li class="nav-item"><button class="nav-link" class:active={tab === 'calendar'} on:click={() => tab = 'calendar'}>Calendar</button></li>
@@ -397,26 +408,17 @@
         <h2 class="h4">New reservation</h2>
         <div class="vstack gap-3">
           <div>
-            <label class="form-label" for="form-mode">Reserve by</label>
-            <select id="form-mode" class="form-select" bind:value={form.mode}>
-              <option value="tool">Tool</option>
-              <option value="area">Area (all tools)</option>
+            <label class="form-label" for="form-area">Area <span class="text-danger" aria-hidden="true">*</span></label>
+            <select id="form-area" class="form-select" bind:value={form.area} on:change={() => form.resourceIds = []}>
+              <option value="">Select area...</option>
+              {#each areas as a}
+                <option value={a.name}>{a.name}</option>
+              {/each}
             </select>
-          </div>
-          {#if form.mode === 'area'}
-            <div>
-              <label class="form-label" for="form-area">Area</label>
-              <select id="form-area" class="form-select" bind:value={form.area}>
-                <option value="">Select area...</option>
-                {#each areas as a}
-                  <option value={a.name}>{a.name}</option>
-                {/each}
-              </select>
-            </div>
             {#if selectedArea}
-              <p class="text-muted">This will create reservations for {selectedArea.resources.length} tool(s): {selectedArea.resources.map(r => r.name).join(', ')}</p>
+              <p class="text-muted mt-2 mb-0">This will create reservations for {selectedArea.resources.length} tool(s): {selectedArea.resources.map(r => r.name).join(', ')}</p>
               {#if selectedArea.resources.some((r) => r.imageUrl)}
-                <div class="d-flex flex-wrap gap-2">
+                <div class="d-flex flex-wrap gap-2 mt-2">
                   {#each selectedArea.resources.filter((r) => r.imageUrl) as r}
                     <figure class="card p-2 mb-0" style="width: 110px;">
                       <img class="card-img-top rounded" style="height: 74px; object-fit: cover;" src={r.imageUrl} alt={r.name} />
@@ -426,37 +428,40 @@
                 </div>
               {/if}
             {/if}
-          {:else}
-            <div>
-              <label class="form-label" for="form-tool">Tool</label>
-              <select id="form-tool" class="form-select" bind:value={form.resourceId}>
-                <option value="">Select tool...</option>
-                {#each resources as r}
-                  <option value={r.resourceId}>{r.name}</option>
-                {/each}
-              </select>
-            </div>
-            {#if selectedResource?.imageUrl}
-              <div class="d-flex align-items-center gap-3 p-2 border rounded bg-light">
-                <img class="rounded" style="width: 72px; height: 72px; object-fit: cover;" src={selectedResource.imageUrl} alt={selectedResource.name} />
-                <div>
-                  <strong>{selectedResource.name}</strong>
-                  <div class="text-muted">{selectedResource.area || ''}</div>
-                </div>
-              </div>
-            {/if}
-          {/if}
+          </div>
           <div>
-            <label class="form-label" for="form-date">Date</label>
+            <label class="form-label" for="form-tool">Tools <span class="text-danger" aria-hidden="true">*</span></label>
+            <select id="form-tool" class="form-select" multiple size="8" bind:value={form.resourceIds} on:change={() => form.area = ''}>
+              {#each selectableResources as r}
+                <option value={r.resourceId}>{r.name}</option>
+              {/each}
+            </select>
+            <div class="form-text">Ctrl/Cmd+click to select multiple tools.</div>
+            {#if selectedResources.length}
+              <p class="text-muted mt-2 mb-0">{selectedResources.length} tool(s) selected: {selectedResources.map(r => r.name).join(', ')}</p>
+              {#if selectedResources.some((r) => r.imageUrl)}
+                <div class="d-flex flex-wrap gap-2 mt-2">
+                  {#each selectedResources.filter((r) => r.imageUrl) as r}
+                    <figure class="card p-2 mb-0" style="width: 110px;">
+                      <img class="card-img-top rounded" style="height: 74px; object-fit: cover;" src={r.imageUrl} alt={r.name} />
+                      <figcaption class="small text-muted">{r.name}</figcaption>
+                    </figure>
+                  {/each}
+                </div>
+              {/if}
+            {/if}
+          </div>
+          <div>
+            <label class="form-label" for="form-date">Date <span class="text-danger" aria-hidden="true">*</span></label>
             <input id="form-date" class="form-control" type="date" bind:value={form.date} />
           </div>
           <div class="row g-3">
             <div class="col">
-              <label class="form-label" for="form-start">Start</label>
+              <label class="form-label" for="form-start">Start <span class="text-danger" aria-hidden="true">*</span></label>
               <input id="form-start" class="form-control" type="time" bind:value={form.start} />
             </div>
             <div class="col">
-              <label class="form-label" for="form-end">End</label>
+              <label class="form-label" for="form-end">End <span class="text-danger" aria-hidden="true">*</span></label>
               <input id="form-end" class="form-control" type="time" bind:value={form.end} />
             </div>
           </div>
