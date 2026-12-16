@@ -225,3 +225,42 @@ tr:hover td { background: #f8fafc; }
   grid-template-columns: 1fr 1fr;
   gap: 0.8rem;
 }
+
+.tool-thumb {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #f8fafc;
+}
+.tool-thumb img {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 8px;
+  background: #e2e8f0;
+}
+.tool-thumb p { margin: 0.1rem 0 0; font-size: 0.85rem; }
+.tool-thumb.small {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  width: 110px;
+  padding: 0.35rem;
+}
+.tool-thumb.small img {
+  width: 100%;
+  height: 74px;
+}
+.tool-thumb.small figcaption {
+  font-size: 0.75rem;
+  line-height: 1.2;
+  color: var(--muted);
+}
+.thumb-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}

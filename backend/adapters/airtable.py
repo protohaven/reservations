@@ -65,6 +65,26 @@ def _scalar(value: Any) -> Any:
     return value
 
 
+def _attachment_url(value: Any) -> str:
+    """Return a displayable URL from an Airtable attachment field."""
+    if isinstance(value, str):
+        return value.strip()
+    if not isinstance(value, list) or not value:
+        return ""
+    first = value[0]
+    if isinstance(first, str):
+        return first.strip()
+    if not isinstance(first, dict):
+        return ""
+    thumbs = first.get("thumbnails") or {}
+    return str(
+        thumbs.get("large", {}).get("url")
+        or thumbs.get("full", {}).get("url")
+        or first.get("url")
+        or ""
+    )
+
+
 def sync_airtable() -> list[str]:
     """Load Airtable areas and tools into the in-memory resource cache."""
     if not as_bool(get_config("airtable/enabled"), default=False) and not get_config(
@@ -98,6 +118,7 @@ def sync_airtable() -> list[str]:
     )
     status_field = str(get_config("airtable/fields/tools/status", "Current Status"))
     reservable_field = str(get_config("airtable/fields/tools/reservable", "Reservable"))
+    image_field = str(get_config("airtable/fields/tools/image", "Image"))
     booked_id_field = str(
         get_config("airtable/fields/tools/booked_resource_id", "BookedResourceId")
     )
@@ -121,6 +142,7 @@ def sync_airtable() -> list[str]:
         )
         clearance = _linked_name(_field(record, clearance_field), {}) or ""
         color = area_colors.get(area) or ""
+        image_url = _attachment_url(_field(record, image_field))
         name = f"{area} - {tool_name}"
 
         resource_id = _scalar(_field(record, booked_id_field))
@@ -151,6 +173,7 @@ def sync_airtable() -> list[str]:
             "name": name,
             "statusId": status if reservable else 2,
             "color": color,
+            "imageUrl": image_url,
             "customAttributes": attrs,
             "typeId": str(get_config("booked/tool_type_id", 1)),
             "scheduleId": get_config("booked/schedule_id", 1),

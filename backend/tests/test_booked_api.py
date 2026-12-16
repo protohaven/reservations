@@ -17,6 +17,7 @@ def _create_resource(client, name="Metal - Welder", code="WELD1", area="Metal"):
             "statusId": 1,
             "typeId": "1",
             "scheduleId": 1,
+            "imageUrl": "https://example.com/tool.jpg",
             "customAttributes": [
                 {"attributeId": 2, "attributeValue": area},
                 {"attributeId": 3, "attributeValue": code},
@@ -30,6 +31,7 @@ def _create_resource(client, name="Metal - Welder", code="WELD1", area="Metal"):
 def test_resource_crud(client):
     resource = _create_resource(client)
     assert resource["resourceId"] > 0
+    assert resource["imageUrl"] == "https://example.com/tool.jpg"
     assert resource["customAttributes"] == [
         {"id": 2, "value": "Metal"},
         {"id": 3, "value": "WELD1"},

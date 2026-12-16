@@ -103,6 +103,7 @@
   $: calendarCells = buildCalendar(viewYear, viewMonth, reservations);
   $: selectedArea = areas.find((a) => a.name === form.area) || null;
   $: selectableResources = resources.filter((r) => !form.area || r.area === form.area);
+  $: selectedResource = resources.find((r) => String(r.resourceId) === String(form.resourceId)) || null;
 
   async function loadMe() {
     try {
@@ -411,6 +412,16 @@
             </label>
             {#if selectedArea}
               <p class="muted">This will create reservations for {selectedArea.resources.length} tool(s): {selectedArea.resources.map(r => r.name).join(', ')}</p>
+              {#if selectedArea.resources.some((r) => r.imageUrl)}
+                <div class="thumb-strip">
+                  {#each selectedArea.resources.filter((r) => r.imageUrl) as r}
+                    <figure class="tool-thumb small">
+                      <img src={r.imageUrl} alt={r.name} />
+                      <figcaption>{r.name}</figcaption>
+                    </figure>
+                  {/each}
+                </div>
+              {/if}
             {/if}
           {:else}
             <label>Tool
@@ -421,6 +432,15 @@
                 {/each}
               </select>
             </label>
+            {#if selectedResource?.imageUrl}
+              <div class="tool-thumb">
+                <img src={selectedResource.imageUrl} alt={selectedResource.name} />
+                <div>
+                  <strong>{selectedResource.name}</strong>
+                  <p class="muted">{selectedResource.area || ''}</p>
+                </div>
+              </div>
+            {/if}
           {/if}
           <label>Date
             <input type="date" bind:value={form.date} />

@@ -150,6 +150,7 @@ def _snapshot_resource(row: sqlite3.Row) -> dict[str, Any]:
         "location": None,
         "description": None,
         "color": row["resource_color"],
+        "imageUrl": "",
         "allowMultiday": False,
         "requiresApproval": False,
         "maxConcurrentReservations": 1,

@@ -92,4 +92,5 @@ airtable:
       clearance_code: ${AIRTABLE_TOOL_CLEARANCE_FIELD:-Clearance Code}
       status: ${AIRTABLE_TOOL_STATUS_FIELD:-Current Status}
       reservable: ${AIRTABLE_TOOL_RESERVABLE_FIELD:-Reservable}
+      image: ${AIRTABLE_TOOL_IMAGE_FIELD:-Image}
       booked_resource_id: ${AIRTABLE_TOOL_BOOKED_RESOURCE_ID_FIELD:-BookedResourceId}

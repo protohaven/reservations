@@ -85,6 +85,7 @@ class ResourceCache:
             "location": data.get("location"),
             "description": data.get("description"),
             "color": data.get("color"),
+            "imageUrl": str(data.get("imageUrl") or ""),
             "allowMultiday": bool(data.get("allowMultiday", False)),
             "requiresApproval": bool(data.get("requiresApproval", False)),
             "maxConcurrentReservations": int(data.get("maxConcurrentReservations", 1)),
