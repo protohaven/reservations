@@ -7,16 +7,26 @@ Scheduler-compatible API for `api.protohaven.org`.
 - OIDC sign-in via `~/protohaven_api/oidc_service`
 - Booked-compatible `/Resources`, `/Reservations`, and `/Groups` endpoints
 - Tool and area reservations, per-user limits, email reminders/cancellations
-- Airtable-backed in-memory resource cache (refreshed automatically)
+- NocoDB/Airtable-backed in-memory resource cache (refreshed automatically)
 
 ## Run with Docker
+
+Start the shared Protohaven NocoDB stack first:
+
+```bash
+cd ~/protohaven_api
+docker compose up -d nocodb_frontend nocodb_db
+```
+
+Then run this project:
 
 ```bash
 docker compose up --build
 ```
 
-Open `http://localhost:8000`. `AUTH_DEV_MODE=true` is the default, which shows
-the development sign-in form.
+The reservations service joins the external `protohaven_api_default` network and
+reaches NocoDB at `http://nocodb_frontend:8080`. Open `http://localhost:8000`.
+`AUTH_DEV_MODE=true` is the default, which shows the development sign-in form.
 
 ## Local development
 

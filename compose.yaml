@@ -48,9 +48,8 @@ services:
     volumes:
       - reservations_data:/data
     restart: unless-stopped
-    depends_on:
-      nocodb_frontend:
-        condition: service_healthy
+    networks:
+      - protohaven_api
     develop:
       watch:
         - action: sync+restart
@@ -69,41 +68,10 @@ services:
         - action: rebuild
           path: ./frontend/package-lock.json
 
-  nocodb_frontend:
-    image: nocodb/nocodb:latest
-    ports:
-      - "9090:8080"
-    volumes:
-      - nc_data:/usr/app/data
-    environment:
-      NC_DB: "pg://nocodb_db:5432?u=postgres&p=password&d=root_db"
-      NC_DISABLE_TELE: "true"
-    restart: unless-stopped
-    depends_on:
-      nocodb_db:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080"]
-      interval: 10s
-      retries: 10
-      timeout: 2s
-
-  nocodb_db:
-    image: postgres:16.6
-    volumes:
-      - pg_data:/var/lib/postgresql/data
-    environment:
-      POSTGRES_DB: root_db
-      POSTGRES_PASSWORD: password # pragma: allowlist secret
-      POSTGRES_USER: postgres
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d root_db"]
-      interval: 10s
-      retries: 10
-      timeout: 2s
-
 volumes:
   reservations_data:
-  nc_data:
-  pg_data:
+
+networks:
+  protohaven_api:
+    external: true
+    name: protohaven_api_default
