@@ -183,42 +183,6 @@ def reservation_delete(reference_number: str):
     return jsonify({"message": "Reservation deleted"})
 
 
-# --------------------------- Users (session-only; no storage) ---------------------------
-
-
-@bp.route("/Users/", methods=["GET"])
-def users_index():
-    return jsonify({"users": [], "links": [], "message": None})
-
-
-@bp.route("/Users/", methods=["POST"])
-def users_create():
-    return jsonify(
-        {
-            "errors": ["User storage is disabled; users are session-local"],
-            "message": "User storage is disabled",
-        }
-    )
-
-
-@bp.route("/Users/<int:user_id>", methods=["GET"])
-def user_detail(user_id: int):
-    del user_id
-    abort(404, "User storage is disabled")
-
-
-@bp.route("/Users/<int:user_id>", methods=["POST"])
-def user_update(user_id: int):
-    del user_id
-    return jsonify({"message": "User storage is disabled"})
-
-
-@bp.route("/Users/<int:user_id>", methods=["DELETE"])
-def user_delete(user_id: int):
-    del user_id
-    return jsonify({"message": "User storage is disabled"})
-
-
 # --------------------------- Groups (derived from resource cache) ---------------------------
 
 

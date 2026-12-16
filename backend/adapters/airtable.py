@@ -1,13 +1,12 @@
-"""Airtable adapter: sync areas and tools into the in-memory resource cache.
+"""Airtable adapter for the in-memory resource cache.
 
-Run with: python -m backend.adapters.airtable --apply
+This module is called by the scheduler during normal operation; it has no
+command-line entry point.
 """
 
 from __future__ import annotations
 
-import argparse
 import logging
-import sys
 from typing import Any
 
 import requests
@@ -66,11 +65,8 @@ def _scalar(value: Any) -> Any:
     return value
 
 
-def sync_airtable(
-    apply: bool = True,
-    filter_codes: set[str] | None = None,
-    exclude_areas: set[str] | None = None,
-) -> list[str]:
+def sync_airtable() -> list[str]:
+    """Load Airtable areas and tools into the in-memory resource cache."""
     if not as_bool(get_config("airtable/enabled"), default=False) and not get_config(
         "airtable/token"
     ):
@@ -107,9 +103,6 @@ def sync_airtable(
     )
 
     changes: list[str] = []
-    filter_codes = {c.upper() for c in (filter_codes or set())}
-    exclude_areas = {a.lower() for a in (exclude_areas or set())}
-
     for record in tools_raw:
         tool_name = str(_field(record, tool_name_field) or "").strip()
         if not tool_name:
@@ -118,10 +111,6 @@ def sync_airtable(
         area = _linked_name(_field(record, tool_area_field), area_by_id).strip()
         if not area:
             log.warning("Skipping tool '%s' with no area", tool_name)
-            continue
-        if filter_codes and tool_code.upper() not in filter_codes:
-            continue
-        if area.lower() in exclude_areas:
             continue
         reservable = bool(_field(record, reservable_field, False))
         status_text = str(_field(record, status_field) or "").strip().lower()
@@ -173,19 +162,15 @@ def sync_airtable(
             payload["resourceId"] = int(existing["resourceId"])
 
         if existing is None:
-            changes.append(f"{'Create' if apply else 'Would create'} {name}")
-            if apply:
-                resource_cache.upsert_resource(payload)
+            changes.append(f"Create {name}")
+            resource_cache.upsert_resource(payload)
             continue
 
         current = resource_cache.get_resource(int(existing["resourceId"]))
         if _resource_changed(current, payload):
-            changes.append(
-                f"{'Update' if apply else 'Would update'} #{existing['resourceId']} {name}"
-            )
-            if apply:
-                payload["resourceId"] = int(existing["resourceId"])
-                resource_cache.upsert_resource(payload)
+            changes.append(f"Update #{existing['resourceId']} {name}")
+            payload["resourceId"] = int(existing["resourceId"])
+            resource_cache.upsert_resource(payload)
         else:
             log.info("Unchanged %s", name)
 
@@ -209,42 +194,3 @@ def _resource_changed(resource: dict[str, Any], payload: dict[str, Any]) -> bool
         elif str(resource.get(key)) != str(value):
             return True
     return False
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Sync Airtable tools/areas into the in-memory resource cache"
-    )
-    parser.add_argument(
-        "--apply", action="store_true", help="Apply changes (default is dry-run)"
-    )
-    parser.add_argument("--filter", help="Comma-separated tool codes to restrict sync")
-    parser.add_argument("--exclude-areas", help="Comma-separated area names to exclude")
-    parser.add_argument("--verbose", action="store_true", help="Verbose logging")
-    args = parser.parse_args(argv)
-
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
-    filter_codes = set(args.filter.split(",")) if args.filter else None
-    exclude_areas = set(args.exclude_areas.split(",")) if args.exclude_areas else None
-    try:
-        changes = sync_airtable(
-            apply=args.apply,
-            filter_codes=filter_codes,
-            exclude_areas=exclude_areas,
-        )
-    except Exception as exc:
-        log.exception("Airtable sync failed: %s", exc)
-        return 1
-    for change in changes:
-        print(change)
-    print(
-        f"{len(changes)} change(s) {'applied' if args.apply else 'detected (dry-run)'}"
-    )
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

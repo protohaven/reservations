@@ -21,7 +21,7 @@ def refresh_resources() -> list[str]:
         "airtable/token"
     ):
         return []
-    return sync_airtable(apply=True)
+    return sync_airtable()
 
 
 def start_scheduler(app: Flask, interval_seconds: int = 60) -> None:

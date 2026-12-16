@@ -96,26 +96,7 @@ def test_reservation_booked_compat(client):
     assert resp.get_json()["reservations"] == []
 
 
-def test_user_storage_disabled_and_groups_derived(client):
-    resp = client.post(
-        "/Users/",
-        json={
-            "firstName": "Ada",
-            "lastName": "Lovelace",
-            "emailAddress": "ada@example.org",
-            "userName": "ada@example.org",
-            "timezone": "America/New_York",
-            "password": "unused",
-            "language": "en_us",
-            "groups": [1],
-        },
-    )
-    assert resp.status_code == 200
-    assert resp.get_json()["errors"]
-
-    resp = client.get("/Users/")
-    assert resp.get_json()["users"] == []
-
+def test_groups_derived_from_resources(client):
     r1 = _create_resource(client, "Metal - Welder", "WELD1", "Metal")
     _create_resource(client, "Metal - Grinder", "GRIND1", "Metal")
 
