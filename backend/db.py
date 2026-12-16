@@ -1,0 +1,356 @@
+"""SQLite storage for reservations.
+
+Only reservations are persisted. Resource data is held by
+``backend.resource_cache`` and user identity is session-local; the fields
+needed across sessions are stamped onto each reservation row.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+
+from flask import g
+
+from .config import as_csv, get_config
+
+TZ = timezone(timedelta(hours=-5))  # America/New_York, fixed offset for this app
+UTC = timezone.utc
+
+
+def now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def parse_dt(value: Any) -> Optional[datetime]:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        text = str(value).strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = datetime.fromisoformat(text)
+    if dt.tzinfo is None or dt.tzinfo.utcoffset(dt) is None:
+        dt = dt.replace(tzinfo=TZ)
+    return dt
+
+
+def to_utc(dt: datetime) -> datetime:
+    return dt.astimezone(UTC)
+
+
+def to_local(dt: datetime) -> datetime:
+    return dt.astimezone(TZ)
+
+
+def store_dt(value: Any) -> Optional[str]:
+    dt = parse_dt(value)
+    return to_utc(dt).isoformat() if dt else None
+
+
+def display_dt(value: Any) -> Optional[str]:
+    dt = parse_dt(value)
+    return to_local(dt).isoformat() if dt else None
+
+
+def _connect() -> sqlite3.Connection:
+    path = get_config("database/path", "reservations.db")
+    if path != ":memory:":
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def get_db() -> sqlite3.Connection:
+    if not hasattr(g, "reservations_db"):
+        g.reservations_db = _connect()
+    return g.reservations_db
+
+
+def close_db(_exc=None) -> None:
+    conn = g.pop("reservations_db", None)
+    if conn is not None:
+        conn.close()
+
+
+@contextmanager
+def db() -> Iterator[sqlite3.Connection]:
+    conn = _connect()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS reservations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reference_number TEXT UNIQUE NOT NULL,
+    user_id TEXT NOT NULL,
+    user_email TEXT NOT NULL,
+    user_name TEXT NOT NULL,
+    user_roles TEXT NOT NULL DEFAULT '[]',
+    resource_id INTEGER NOT NULL,
+    resource_name TEXT NOT NULL,
+    resource_area TEXT NOT NULL DEFAULT '',
+    resource_tool_code TEXT NOT NULL DEFAULT '',
+    resource_color TEXT,
+    resource_custom_attributes TEXT NOT NULL DEFAULT '[]',
+    title TEXT NOT NULL,
+    description TEXT,
+    start_time TEXT NOT NULL,
+    end_time TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    reminder_sent INTEGER NOT NULL DEFAULT 0,
+    cancellation_notified INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_reservations_start ON reservations(start_time);
+CREATE INDEX IF NOT EXISTS idx_reservations_end ON reservations(end_time);
+CREATE INDEX IF NOT EXISTS idx_reservations_resource ON reservations(resource_id);
+CREATE INDEX IF NOT EXISTS idx_reservations_user ON reservations(user_id);
+"""
+
+
+def init_db() -> None:
+    with db() as conn:
+        conn.executescript(SCHEMA)
+
+
+def _snapshot_resource(row: sqlite3.Row) -> dict[str, Any]:
+    # Historical reservations always return the resource details stamped at
+    # booking time. The live resource cache may have changed since then.
+    try:
+        attrs = json.loads(row["resource_custom_attributes"] or "[]")
+    except json.JSONDecodeError:
+        attrs = []
+    return {
+        "resourceId": row["resource_id"],
+        "id": row["resource_id"],
+        "name": row["resource_name"],
+        "statusId": 1,
+        "scheduleId": get_config("booked/schedule_id", 1),
+        "typeId": str(get_config("booked/tool_type_id", 1)),
+        "location": None,
+        "description": None,
+        "color": row["resource_color"],
+        "imageUrl": "",
+        "allowMultiday": False,
+        "requiresApproval": False,
+        "maxConcurrentReservations": 1,
+        "autoReleaseMinutes": None,
+        "customAttributes": attrs,
+        "area": row["resource_area"],
+        "toolCode": row["resource_tool_code"],
+        "clearanceCode": "",
+    }
+
+
+def _reservation_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    resource = _snapshot_resource(row)
+    try:
+        user_roles = json.loads(row["user_roles"] or "[]")
+    except json.JSONDecodeError:
+        user_roles = []
+    raw_user_id = row["user_id"]
+    public_user_id: str | int = (
+        int(raw_user_id) if raw_user_id.isdigit() else raw_user_id
+    )
+    user = {
+        "id": public_user_id,
+        "userId": public_user_id,
+        "email": row["user_email"],
+        "emailAddress": row["user_email"],
+        "name": row["user_name"],
+        "firstName": row["user_name"].split(" ", 1)[0],
+        "lastName": (
+            row["user_name"].split(" ", 1)[1] if " " in row["user_name"] else ""
+        ),
+        "roles": user_roles,
+        "isAdmin": bool(
+            {str(r) for r in user_roles}.intersection(
+                {str(r) for r in as_csv(get_config("auth/admin_roles"))}
+            )
+        ),
+    }
+    return {
+        "id": row["id"],
+        "referenceNumber": row["reference_number"],
+        "reference_number": row["reference_number"],
+        "reservationId": row["id"],
+        "resourceId": row["resource_id"],
+        "userId": public_user_id,
+        "userid": public_user_id,
+        "user": user,
+        "userEmail": row["user_email"],
+        "userName": row["user_name"],
+        "userRoles": user_roles,
+        "title": row["title"],
+        "description": row["description"],
+        "startDate": display_dt(row["start_time"]),
+        "endDate": display_dt(row["end_time"]),
+        "bufferedStartDate": display_dt(row["start_time"]),
+        "bufferedEndDate": display_dt(row["end_time"]),
+        "customAttributes": resource.get("customAttributes", []),
+        "resource": resource,
+        "resourceName": row["resource_name"],
+        "resourceArea": row["resource_area"],
+        "resourceToolCode": row["resource_tool_code"],
+        "reminder_sent": bool(row["reminder_sent"]),
+        "reminderSent": bool(row["reminder_sent"]),
+        "createdAt": row["created_at"],
+        "updatedAt": row["updated_at"],
+    }
+
+
+def get_reservation_by_ref(reference_number: str) -> Optional[dict[str, Any]]:
+    with db() as conn:
+        row = conn.execute(
+            "SELECT * FROM reservations WHERE reference_number = ?", (reference_number,)
+        ).fetchone()
+    return _reservation_to_dict(row) if row else None
+
+
+def get_reservation_by_id(reservation_id: int) -> Optional[dict[str, Any]]:
+    with db() as conn:
+        row = conn.execute(
+            "SELECT * FROM reservations WHERE id = ?", (reservation_id,)
+        ).fetchone()
+    return _reservation_to_dict(row) if row else None
+
+
+def list_reservations(
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    user_id: Optional[str | int] = None,
+    resource_id: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if start is not None:
+        clauses.append("start_time >= ?")
+        params.append(to_utc(start).isoformat())
+    if end is not None:
+        clauses.append("start_time <= ?")
+        params.append(to_utc(end).isoformat())
+    if user_id is not None:
+        clauses.append("user_id = ?")
+        params.append(str(user_id))
+    if resource_id is not None:
+        clauses.append("resource_id = ?")
+        params.append(int(resource_id))
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with db() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM reservations {where} ORDER BY start_time", params
+        ).fetchall()
+    return [_reservation_to_dict(row) for row in rows]
+
+
+def _next_reference(conn: sqlite3.Connection) -> str:
+    row = conn.execute(
+        "SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM reservations"
+    ).fetchone()
+    return f"R{int(row['next_id']):08d}"
+
+
+def _overlaps(
+    conn: sqlite3.Connection, resource_id: int, start: datetime, end: datetime
+) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM reservations WHERE resource_id = ? AND "
+        "start_time < ? AND end_time > ? LIMIT 1",
+        (resource_id, to_utc(end).isoformat(), to_utc(start).isoformat()),
+    ).fetchone()
+    return row is not None
+
+
+def create_reservation(
+    user: dict[str, Any],
+    resource: dict[str, Any],
+    start: datetime,
+    end: datetime,
+    title: str,
+    description: Optional[str] = None,
+) -> dict[str, Any]:
+    if end <= start:
+        raise ValueError("endDateTime must be after startDateTime")
+    ts = now_iso()
+    resource_id = int(resource["resourceId"])
+    user_id = str(user.get("id") or user.get("sub") or user.get("email"))
+    with db() as conn:
+        if _overlaps(conn, resource_id, start, end):
+            raise ValueError(
+                f"Resource {resource_id} already has a reservation in that time range"
+            )
+        ref = _next_reference(conn)
+        cur = conn.execute(
+            "INSERT INTO reservations(reference_number, user_id, user_email, "
+            "user_name, user_roles, resource_id, resource_name, resource_area, "
+            "resource_tool_code, resource_color, resource_custom_attributes, "
+            "title, description, start_time, end_time, created_at, updated_at, "
+            "reminder_sent, cancellation_notified) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0)",
+            (
+                ref,
+                user_id,
+                str(user.get("email") or ""),
+                str(user.get("name") or ""),
+                json.dumps(list(user.get("roles") or [])),
+                resource_id,
+                str(resource.get("name") or ""),
+                str(resource.get("area") or ""),
+                str(resource.get("toolCode") or ""),
+                resource.get("color"),
+                json.dumps(resource.get("customAttributes") or []),
+                title or "Reservation",
+                description or "",
+                to_utc(start).isoformat(),
+                to_utc(end).isoformat(),
+                ts,
+                ts,
+            ),
+        )
+        reservation_id = int(cur.lastrowid)
+    return get_reservation_by_id(reservation_id)  # type: ignore[return-value]
+
+
+def delete_reservation(reference_number: str) -> Optional[dict[str, Any]]:
+    reservation = get_reservation_by_ref(reference_number)
+    if not reservation:
+        return None
+    with db() as conn:
+        conn.execute(
+            "DELETE FROM reservations WHERE reference_number = ?", (reference_number,)
+        )
+    return reservation
+
+
+def mark_reminder_sent(reference_number: str) -> None:
+    with db() as conn:
+        conn.execute(
+            "UPDATE reservations SET reminder_sent = 1, updated_at = ? "
+            "WHERE reference_number = ?",
+            (now_iso(), reference_number),
+        )
+
+
+def list_upcoming_reservations() -> list[dict[str, Any]]:
+    now = datetime.now(UTC)
+    return list_reservations(start=now)

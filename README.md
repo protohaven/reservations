@@ -1,0 +1,84 @@
+# Protohaven Reservations
+
+Self-hosted scheduling for Protohaven tools and areas, with a Booked
+Scheduler-compatible API for `api.protohaven.org`.
+
+- Flask + Svelte + SQLite
+- OIDC sign-in via `~/protohaven_api/oidc_service`
+- Booked-compatible `/Resources`, `/Reservations`, and `/Groups` endpoints
+- Tool and area reservations, per-user limits, email reminders/cancellations
+- Airtable-backed in-memory resource cache (refreshed automatically)
+
+## Run with Docker
+
+```bash
+docker compose up --build
+```
+
+Open `http://localhost:8000`. `AUTH_DEV_MODE=true` is the default, which shows
+the development sign-in form.
+
+## Local development
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cd frontend && npm install && npm run build && cd ..
+cp -r frontend/dist/* backend/static/
+SQLITE_PATH=reservations.db AUTH_DEV_MODE=true .venv/bin/python -m backend
+```
+
+## Configuration
+
+Copy values from `.env.default` into your environment or `.env.secret`.
+`config.yaml` is the source of truth.
+
+Key sections:
+
+- `auth/*` — dev mode, OIDC roles, admin access
+- `oidc/*` — OIDC client settings matching `protohaven_api/oidc_service`
+- `booked/*` — Booked API credentials and custom attribute IDs
+- `reservations/limits/*` — per-user limits
+- `email/*` — reminder/cancellation delivery (`console` or `smtp`)
+- `airtable/*` — Airtable base/token/table/field mapping and refresh interval
+
+For production, set `AUTH_DEV_MODE=false` and configure `oidc/issuer`,
+`oidc/client_id`, `oidc/client_secret`, and `oidc/redirect_uri`. Add the same
+client/redirect URI to `~/protohaven_api/config.yaml` under `oidc/clients`.
+
+## Booked API compatibility
+
+These root-level routes are protected by `X-Booked-ApiId` / `X-Booked-ApiKey`
+unless `auth/dev_mode=true`:
+
+- `GET|POST /Resources/`
+- `GET /Resources/Groups`
+- `GET|POST|DELETE /Resources/<id>`
+- `GET|POST /Reservations/`
+- `GET|DELETE /Reservations/<referenceNumber>`
+- `GET /Groups/<id>`
+- `POST /Groups/<id>/Permissions`
+- `POST /Groups/<id>/Users`
+
+Groups are derived from cached resource areas; users are session-local. Point
+`booked/base_url`, `booked/id`, and `booked/key` in `protohaven_api/config.yaml`
+at this service, and keep the custom attribute IDs (`area`, `tool_code`,
+`clearance_code`) aligned.
+
+The Svelte frontend uses session-authenticated `/api/*` routes for auth,
+resources, areas, and reservations.
+
+## Airtable resources
+
+When `airtable/enabled=true`, the server loads tools and areas into the
+in-memory resource cache at startup and refreshes it in the background every
+`airtable/refresh_seconds` (default 300). Reservations store a resource
+snapshot, so later cache refreshes do not change past reservations.
+
+## Tests
+
+```bash
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/pre-commit run --all-files
+.venv/bin/pytest -q backend/tests
+```
