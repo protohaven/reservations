@@ -76,7 +76,7 @@ def _fetch_nocodb_table(base_id: str, table: str) -> list[dict[str, Any]]:
 def _linked_name(value: Any, name_by_id: dict[str, str]) -> str:
     """Return a linked record's display name for Airtable or NocoDB shapes."""
     if isinstance(value, dict):
-        record_id = value.get("id")
+        record_id = value.get("id", value.get("Id"))
         if record_id is not None and str(record_id) in name_by_id:
             return name_by_id[str(record_id)]
         return str(value.get("title") or value.get("name") or record_id or "")
@@ -91,7 +91,14 @@ def _linked_name(value: Any, name_by_id: dict[str, str]) -> str:
 
 
 def _field(record: dict[str, Any], key: str, default: Any = None) -> Any:
-    return record.get("fields", {}).get(key, default)
+    if "fields" in record and isinstance(record["fields"], dict):
+        return record["fields"].get(key, default)
+    return record.get(key, default)
+
+
+def _record_id(record: dict[str, Any]) -> str:
+    raw = record.get("id", record.get("Id"))
+    return str(raw) if raw is not None else ""
 
 
 def _scalar(value: Any) -> Any:
@@ -141,6 +148,7 @@ def _sync_tools(
     status_field = str(get_config("airtable/fields/tools/status", "Current Status"))
     reservable_field = str(get_config("airtable/fields/tools/reservable", "Reservable"))
     image_field = str(get_config("airtable/fields/tools/image", "Image"))
+    history_field = str(get_config("airtable/fields/tools/history", "History"))
     booked_id_field = str(
         get_config("airtable/fields/tools/booked_resource_id", "BookedResourceId")
     )
@@ -157,14 +165,17 @@ def _sync_tools(
             continue
         reservable = bool(_field(record, reservable_field, False))
         status_text = str(_field(record, status_field) or "").strip().lower()
-        status = (
-            1
-            if status_text.startswith(("green", "yellow", "available", "operational"))
-            else 2
-        )
+        if status_text.startswith(("green", "available", "operational")):
+            status_name = "green"
+        elif status_text.startswith("yellow"):
+            status_name = "yellow"
+        else:
+            status_name = "red"
+        status = 1 if status_name in ("green", "yellow") else 2
         clearance = _linked_name(_field(record, clearance_field), {}) or ""
         color = area_colors.get(area) or ""
         image_url = _attachment_url(_field(record, image_field), image_base_url)
+        history_url = str(_scalar(_field(record, history_field)) or "").strip()
         name = f"{area} - {tool_name}"
 
         resource_id = _scalar(_field(record, booked_id_field))
@@ -194,8 +205,10 @@ def _sync_tools(
         payload = {
             "name": name,
             "statusId": status if reservable else 2,
+            "status": status_name if reservable else "red",
             "color": color,
             "imageUrl": image_url,
+            "historyUrl": history_url,
             "customAttributes": attrs,
             "typeId": str(get_config("booked/tool_type_id", 1)),
             "scheduleId": get_config("booked/schedule_id", 1),
@@ -255,14 +268,14 @@ def sync_resources() -> list[str]:
 
     area_field_name = str(get_config("airtable/fields/areas/name", "Name"))
     area_by_id = {
-        record["id"]: str(_field(record, area_field_name) or record["id"])
+        _record_id(record): str(_field(record, area_field_name) or _record_id(record))
         for record in areas_raw
     }
     area_color_field = str(get_config("airtable/fields/areas/color", "Color"))
     area_colors = {
-        area_by_id[record["id"]]: _field(record, area_color_field)
+        area_by_id[_record_id(record)]: _field(record, area_color_field)
         for record in areas_raw
-        if _field(record, area_color_field)
+        if _record_id(record) and _field(record, area_color_field)
     }
 
     return _sync_tools(tools_raw, area_by_id, area_colors, image_base_url)

@@ -47,6 +47,9 @@ booked:
     clearance_code: ${BOOKED_ATTR_CLEARANCE_CODE:-4}
 
 reservations:
+  business_hours:
+    start: ${BUSINESS_HOURS_START:-10}
+    end: ${BUSINESS_HOURS_END:-22}
   limits:
     default:
       max_active: ${RESERVATION_MAX_ACTIVE:-4}
@@ -104,4 +107,5 @@ airtable:
       status: ${AIRTABLE_TOOL_STATUS_FIELD:-Current Status}
       reservable: ${AIRTABLE_TOOL_RESERVABLE_FIELD:-Reservable}
       image: ${AIRTABLE_TOOL_IMAGE_FIELD:-Image}
+      history: ${AIRTABLE_TOOL_HISTORY_FIELD:-History}
       booked_resource_id: ${AIRTABLE_TOOL_BOOKED_RESOURCE_ID_FIELD:-BookedResourceId}

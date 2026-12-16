@@ -13,6 +13,7 @@ from .services import (
     can_bypass_limits,
     grouped_resources,
     make_reservations,
+    update_reservation,
     validate_reservation_input,
 )
 
@@ -75,13 +76,19 @@ def create_reservation():
     data = request.get_json(silent=True) or {}
     try:
         selected_resources, start, end = validate_reservation_input(data)
+        if user.get("isAdmin"):
+            title = str(data.get("title") or "Reservation")
+            description = str(data.get("description") or "")
+        else:
+            title = str(user.get("name") or user.get("email") or "Reservation")
+            description = ""
         created = make_reservations(
             user=user,
             resources=selected_resources,
             start=start,
             end=end,
-            title=str(data.get("title") or "Reservation"),
-            description=str(data.get("description") or ""),
+            title=title,
+            description=description,
             bypass_limits=can_bypass_limits(user),
         )
     except LimitError as exc:
@@ -89,6 +96,24 @@ def create_reservation():
     except (ValueError, RuntimeError) as exc:
         return jsonify({"error": str(exc)}), 400
     return jsonify({"reservations": created})
+
+
+@bp.patch("/reservations/<reference_number>")
+@login_required
+def edit_reservation(reference_number: str):
+    user = current_user()
+    if not user:
+        return jsonify({"error": "authentication required"}), 401
+    data = request.get_json(silent=True) or {}
+    try:
+        updated = update_reservation(reference_number, user, data)
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except LimitError as exc:
+        return jsonify({"error": str(exc)}), 409
+    except (ValueError, RuntimeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"reservation": updated})
 
 
 @bp.delete("/reservations/<reference_number>")

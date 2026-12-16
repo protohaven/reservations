@@ -145,12 +145,14 @@ def _snapshot_resource(row: sqlite3.Row) -> dict[str, Any]:
         "id": row["resource_id"],
         "name": row["resource_name"],
         "statusId": 1,
+        "status": "green",
         "scheduleId": get_config("booked/schedule_id", 1),
         "typeId": str(get_config("booked/tool_type_id", 1)),
         "location": None,
         "description": None,
         "color": row["resource_color"],
         "imageUrl": "",
+        "historyUrl": "",
         "allowMultiday": False,
         "requiresApproval": False,
         "maxConcurrentReservations": 1,
@@ -271,13 +273,26 @@ def _next_reference(conn: sqlite3.Connection) -> str:
 
 
 def _overlaps(
-    conn: sqlite3.Connection, resource_id: int, start: datetime, end: datetime
+    conn: sqlite3.Connection,
+    resource_id: int,
+    start: datetime,
+    end: datetime,
+    exclude_reservation_id: Optional[int] = None,
 ) -> bool:
-    row = conn.execute(
+    query = (
         "SELECT 1 FROM reservations WHERE resource_id = ? AND "
-        "start_time < ? AND end_time > ? LIMIT 1",
-        (resource_id, to_utc(end).isoformat(), to_utc(start).isoformat()),
-    ).fetchone()
+        "start_time < ? AND end_time > ?"
+    )
+    params: list[Any] = [
+        resource_id,
+        to_utc(end).isoformat(),
+        to_utc(start).isoformat(),
+    ]
+    if exclude_reservation_id is not None:
+        query += " AND id != ?"
+        params.append(exclude_reservation_id)
+    query += " LIMIT 1"
+    row = conn.execute(query, params).fetchone()
     return row is not None
 
 
@@ -329,6 +344,62 @@ def create_reservation(
         )
         reservation_id = int(cur.lastrowid)
     return get_reservation_by_id(reservation_id)  # type: ignore[return-value]
+
+
+def update_reservation(
+    reference_number: str,
+    resource: dict[str, Any],
+    start: datetime,
+    end: datetime,
+    title: str,
+    description: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Update an existing reservation's resource and/or time."""
+    existing = get_reservation_by_ref(reference_number)
+    if not existing:
+        return None
+    if end <= start:
+        raise ValueError("endDateTime must be after startDateTime")
+    resource_id = int(resource["resourceId"])
+    with db() as conn:
+        row = conn.execute(
+            "SELECT id FROM reservations WHERE reference_number = ?",
+            (reference_number,),
+        ).fetchone()
+        if not row:
+            return None
+        if _overlaps(
+            conn,
+            resource_id,
+            start,
+            end,
+            exclude_reservation_id=int(row["id"]),
+        ):
+            raise ValueError(
+                f"Resource {resource_id} already has a reservation in that time range"
+            )
+        conn.execute(
+            "UPDATE reservations SET resource_id = ?, resource_name = ?, "
+            "resource_area = ?, resource_tool_code = ?, resource_color = ?, "
+            "resource_custom_attributes = ?, title = ?, description = ?, "
+            "start_time = ?, end_time = ?, updated_at = ? "
+            "WHERE reference_number = ?",
+            (
+                resource_id,
+                str(resource.get("name") or ""),
+                str(resource.get("area") or ""),
+                str(resource.get("toolCode") or ""),
+                resource.get("color"),
+                json.dumps(resource.get("customAttributes") or []),
+                title or "Reservation",
+                description or "",
+                to_utc(start).isoformat(),
+                to_utc(end).isoformat(),
+                now_iso(),
+                reference_number,
+            ),
+        )
+    return get_reservation_by_ref(reference_number)
 
 
 def delete_reservation(reference_number: str) -> Optional[dict[str, Any]]:

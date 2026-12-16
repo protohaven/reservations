@@ -131,6 +131,10 @@ def client_config():
             "oidcEnabled": _oidc_enabled() and not dev_mode,
             "devMode": dev_mode,
             "loggedIn": bool(session.get("user")),
+            "businessHours": {
+                "start": int(get_config("reservations/business_hours/start", 10)),
+                "end": int(get_config("reservations/business_hours/end", 22)),
+            },
         }
     )
 

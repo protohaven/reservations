@@ -9,7 +9,9 @@
   let tab = 'calendar';
   let error = '';
   let message = '';
+  let warning = '';
   let submitting = false;
+  let editingRef = '';
 
   let resources = [];
   let areas = [];
@@ -27,6 +29,7 @@
     d.setDate(d.getDate() + 1);
     return {
       area: '',
+      resourceId: '',
       resourceIds: [],
       date: isoDate(d),
       start: '10:00',
@@ -41,6 +44,13 @@
     const m = String(date.getMonth() + 1).padStart(2, '0');
     const day = String(date.getDate()).padStart(2, '0');
     return `${y}-${m}-${day}`;
+  }
+
+  function timeValue(value) {
+    if (!value) return '';
+    const d = new Date(value);
+    if (isNaN(d)) return '';
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   }
 
   function fmtDate(value) {
@@ -61,6 +71,38 @@
     return `${fmtDate(value)} ${fmtTime(value)}`;
   }
 
+  function fmtDuration(startValue, endValue) {
+    if (!startValue || !endValue) return '';
+    const start = new Date(startValue);
+    const end = new Date(endValue);
+    if (isNaN(start) || isNaN(end)) return '';
+    const minutes = Math.round((end - start) / 60000);
+    if (minutes < 60) return `${minutes}m`;
+    const hours = Math.floor(minutes / 60);
+    const remainder = minutes % 60;
+    return remainder ? `${hours}h ${remainder}m` : `${hours}h`;
+  }
+
+  function timeToHours(value) {
+    if (!value) return 0;
+    const [h, m] = value.split(':').map(Number);
+    return h + (m || 0) / 60;
+  }
+
+  function businessHourLabel(hour) {
+    const h = Math.floor(hour);
+    const m = Math.round((hour - h) * 60);
+    return `${String(h).padStart(2, '0')}:${String(m || 0).padStart(2, '0')}`;
+  }
+
+  function statusDotClass(resource) {
+    const status = String(resource?.status || '').toLowerCase();
+    if (status === 'green') return 'dot-green';
+    if (status === 'yellow') return 'dot-yellow';
+    if (status === 'red') return 'dot-red';
+    return 'dot-secondary';
+  }
+
   function monthLabel() {
     return new Date(viewYear, viewMonth, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
   }
@@ -71,6 +113,37 @@
 
   function monthEnd() {
     return new Date(viewYear, viewMonth + 1, 0, 23, 59, 59);
+  }
+
+  function clusterReservations(items) {
+    const groups = new Map();
+    for (const r of items) {
+      const key = `${r.userId}|${r.startDate}|${r.endDate}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          userId: r.userId,
+          startDate: r.startDate,
+          endDate: r.endDate,
+          user: r.user,
+          reservations: []
+        });
+      }
+      groups.get(key).reservations.push(r);
+    }
+    return [...groups.values()]
+      .map((group) => {
+        const titles = [...new Set(group.reservations.map((r) => r.title))];
+        const resourceNames = [
+          ...new Set(group.reservations.map((r) => r.resource?.name || r.resourceId))
+        ];
+        return {
+          ...group,
+          title: titles.length === 1 ? titles[0] : titles.join(', '),
+          resourceNames
+        };
+      })
+      .sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)));
   }
 
   function buildCalendar(year, month, reservations) {
@@ -93,17 +166,23 @@
         key,
         inMonth: d.getMonth() === month,
         today: key === isoDate(new Date()),
-        reservations: byDay[key] || []
+        reservations: byDay[key] || [],
+        clusters: clusterReservations(byDay[key] || [])
       });
     }
     return cells;
   }
 
   $: calendarCells = buildCalendar(viewYear, viewMonth, reservations);
+  $: clusteredReservations = clusterReservations(reservations);
   $: selectedArea = areas.find((a) => a.name === form.area) || null;
+  $: selectedAreaResources = selectedArea
+    ? selectedArea.resources.filter((r) => Number(r.statusId) === 1)
+    : [];
   $: selectableResources = resources.filter((r) => !form.area || r.area === form.area);
   $: selectedResourceIds = (form.resourceIds || []).map(String);
   $: selectedResources = resources.filter((r) => selectedResourceIds.includes(String(r.resourceId)));
+  $: selectedEditResource = resources.find((r) => String(r.resourceId) === String(form.resourceId)) || null;
 
   async function loadMe() {
     try {
@@ -154,6 +233,7 @@
   async function devLoginSubmit() {
     error = '';
     message = '';
+    warning = '';
     try {
       await api.post('/auth/dev-login', devLogin);
       await loadMe();
@@ -188,6 +268,7 @@
   async function submitReservation() {
     error = '';
     message = '';
+    warning = '';
     if (!form.date || !form.start || !form.end) {
       error = 'Date and times are required';
       return;
@@ -202,21 +283,41 @@
       error = 'Select an area or at least one tool';
       return;
     }
+    const businessHours = config?.businessHours || { start: 10, end: 22 };
+    if (
+      timeToHours(form.start) < Number(businessHours.start) ||
+      timeToHours(form.end) > Number(businessHours.end)
+    ) {
+      warning = `This reservation is outside business hours (${businessHourLabel(businessHours.start)}-${businessHourLabel(businessHours.end)}).`;
+    }
+    const isEditing = Boolean(editingRef);
+    if (isEditing && !form.resourceId) {
+      error = 'Select a tool';
+      return;
+    }
+
     submitting = true;
     try {
       const payload = {
-        title: form.title || 'Reservation',
-        description: form.description,
+        title: admin ? form.title || 'Reservation' : me?.name || 'Reservation',
+        description: admin ? form.description : '',
         startDateTime,
         endDateTime
       };
-      if (form.area) {
+      if (isEditing) {
+        payload.resourceId = Number(form.resourceId);
+      } else if (form.area) {
         payload.area = form.area;
       } else {
         payload.resourceIds = (form.resourceIds || []).map(Number);
       }
-      const data = await api.post('/api/reservations', payload);
-      message = `Reservation created (${data.reservations.length} resource(s))`;
+      const data = isEditing
+        ? await api.patch(`/api/reservations/${editingRef}`, payload)
+        : await api.post('/api/reservations', payload);
+      message = isEditing
+        ? 'Reservation updated'
+        : `Reservation created (${data.reservations.length} resource(s))`;
+      editingRef = '';
       form = defaultForm();
       await loadReservations();
     } catch (e) {
@@ -230,13 +331,37 @@
     if (!window.confirm('Cancel this reservation?')) return;
     error = '';
     message = '';
+    warning = '';
     try {
       await api.delete(`/api/reservations/${ref}`);
       message = 'Reservation cancelled';
+      if (editingRef === ref) {
+        editingRef = '';
+        form = defaultForm();
+      }
       await loadReservations();
     } catch (e) {
       error = e.message;
     }
+  }
+
+  function editReservation(reservation) {
+    editingRef = reservation.referenceNumber;
+    form = {
+      area: '',
+      resourceId: String(reservation.resourceId || ''),
+      resourceIds: [],
+      date: isoDate(new Date(reservation.startDate)),
+      start: timeValue(reservation.startDate),
+      end: timeValue(reservation.endDate),
+      title: reservation.title || '',
+      description: reservation.description || ''
+    };
+    error = '';
+    message = '';
+    warning = '';
+    tab = 'new';
+    window.scrollTo(0, 0);
   }
 
   async function toggleResource(resource) {
@@ -263,6 +388,14 @@
       <div class="d-flex">
         <div class="toast-body">{message}</div>
         <button type="button" class="btn-close btn-close-white me-2 m-auto" aria-label="Close" on:click={() => message = ''}></button>
+      </div>
+    </div>
+  {/if}
+  {#if warning}
+    <div class="toast show align-items-center text-bg-warning border-0" role="alert" aria-live="assertive" aria-atomic="true">
+      <div class="d-flex">
+        <div class="toast-body">{warning}</div>
+        <button type="button" class="btn-close me-2 m-auto" aria-label="Close" on:click={() => warning = ''}></button>
       </div>
     </div>
   {/if}
@@ -342,13 +475,14 @@
             <div class="day-cell" class:outside={!cell.inMonth} class:today={cell.today} role="button" tabindex="0" on:click={() => selectDate(cell.key)} on:keydown={(e) => e.key === 'Enter' && selectDate(cell.key)}>
               <div class="day-number">{cell.date.getDate()}</div>
               <div class="day-reservations">
-                {#each cell.reservations.slice(0, 3) as r}
-                  <div class="cal-event" style={`background:${r.resource?.color || '#68c8e1'}`} title={r.title}>
-                    {fmtTime(r.startDate)} {r.title}
-                  </div>
+                {#each cell.clusters.slice(0, 3) as cluster}
+                  <button class="cal-event" style={`background:${cluster.reservations[0]?.resource?.color || '#68c8e1'}`} title={`${cluster.title} — click to edit`} on:click|stopPropagation={() => editReservation(cluster.reservations[0])}>
+                    {fmtTime(cluster.startDate)} {cluster.title}
+                    {#if cluster.reservations.length > 1}<span class="badge rounded-pill text-bg-light ms-1">{cluster.reservations.length}</span>{/if}
+                  </button>
                 {/each}
-                {#if cell.reservations.length > 3}
-                  <div class="more">+{cell.reservations.length - 3} more</div>
+                {#if cell.clusters.length > 3}
+                  <div class="more">+{cell.clusters.length - 3} more</div>
                 {/if}
               </div>
             </div>
@@ -380,6 +514,7 @@
               <thead>
                 <tr>
                   <th>When</th>
+                  <th>Duration</th>
                   <th>Resource</th>
                   <th>Area</th>
                   <th>Title</th>
@@ -388,14 +523,25 @@
                 </tr>
               </thead>
               <tbody>
-                {#each reservations as r}
-                  <tr>
-                    <td>{fmtDateTime(r.startDate)}</td>
-                    <td>{r.resource?.name || r.resourceId}</td>
-                    <td>{r.resource?.area || ''}</td>
-                    <td>{r.title}</td>
-                    {#if admin}<td>{r.user?.email || r.userId}</td>{/if}
-                    <td class="text-end"><button class="btn btn-sm btn-outline-danger" on:click={() => cancelReservation(r.referenceNumber)}>Cancel</button></td>
+                {#each clusteredReservations as cluster}
+                  <tr class="reservation-row" role="button" tabindex="0" on:click={() => editReservation(cluster.reservations[0])} on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}>
+                    <td>{fmtDateTime(cluster.startDate)}</td>
+                    <td>{fmtDuration(cluster.startDate, cluster.endDate)}</td>
+                    <td>
+                      {#if cluster.reservations.length > 1}
+                        <span class="badge rounded-pill text-bg-secondary me-1">{cluster.reservations.length} tools</span>
+                      {/if}
+                      {cluster.resourceNames.join(', ')}
+                    </td>
+                    <td>{cluster.reservations[0]?.resource?.area || ''}</td>
+                    <td>{cluster.title}</td>
+                    {#if admin}<td>{cluster.user?.email || cluster.userId}</td>{/if}
+                    <td class="text-end">
+                      <button class="btn btn-sm btn-outline-secondary" on:click|stopPropagation={() => editReservation(cluster.reservations[0])}>Edit</button>
+                      {#if cluster.reservations.length === 1}
+                        <button class="btn btn-sm btn-outline-danger" on:click|stopPropagation={() => cancelReservation(cluster.reservations[0].referenceNumber)}>Cancel</button>
+                      {/if}
+                    </td>
                   </tr>
                 {/each}
               </tbody>
@@ -405,52 +551,88 @@
       </section>
     {:else if tab === 'new'}
       <section class="card shadow-sm p-3 mx-auto" style="max-width: 640px;">
-        <h2 class="h4">New reservation</h2>
+        <h2 class="h4">{editingRef ? 'Edit reservation' : 'New reservation'}</h2>
         <div class="vstack gap-3">
-          <div>
-            <label class="form-label" for="form-area">Area <span class="text-danger" aria-hidden="true">*</span></label>
-            <select id="form-area" class="form-select" bind:value={form.area} on:change={() => form.resourceIds = []}>
-              <option value="">Select area...</option>
-              {#each areas as a}
-                <option value={a.name}>{a.name}</option>
-              {/each}
-            </select>
-            {#if selectedArea}
-              <p class="text-muted mt-2 mb-0">This will create reservations for {selectedArea.resources.length} tool(s): {selectedArea.resources.map(r => r.name).join(', ')}</p>
-              {#if selectedArea.resources.some((r) => r.imageUrl)}
-                <div class="d-flex flex-wrap gap-2 mt-2">
-                  {#each selectedArea.resources.filter((r) => r.imageUrl) as r}
-                    <figure class="card p-2 mb-0" style="width: 110px;">
-                      <img class="card-img-top rounded" style="height: 74px; object-fit: cover;" src={r.imageUrl} alt={r.name} />
-                      <figcaption class="small text-muted">{r.name}</figcaption>
-                    </figure>
-                  {/each}
+          {#if editingRef}
+            <div>
+              <div class="form-label">Tool <span class="text-danger" aria-hidden="true">*</span></div>
+              <div class="border rounded p-2" style="max-height: 240px; overflow-y: auto;">
+                {#each resources as r}
+                  {@const statusId = Number(r.statusId)}
+                  <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1}>
+                    <input class="form-check-input" type="radio" name="editResource" value={String(r.resourceId)} bind:group={form.resourceId} disabled={statusId !== 1} />
+                    <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
+                    <span class="flex-grow-1">{r.name}</span>
+                    {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && r.historyUrl}
+                      <a href={r.historyUrl} target="_blank" rel="noreferrer" class="small">history</a>
+                    {/if}
+                  </label>
+                {/each}
+              </div>
+              {#if selectedEditResource?.imageUrl}
+                <div class="d-flex align-items-center gap-3 p-2 mt-2 border rounded bg-light">
+                  <img class="rounded" style="width: 72px; height: 72px; object-fit: cover;" src={selectedEditResource.imageUrl} alt={selectedEditResource.name} />
+                  <div>
+                    <strong>{selectedEditResource.name}</strong>
+                    <div class="text-muted">{selectedEditResource.area || ''}</div>
+                  </div>
                 </div>
               {/if}
-            {/if}
-          </div>
-          <div>
-            <label class="form-label" for="form-tool">Tools <span class="text-danger" aria-hidden="true">*</span></label>
-            <select id="form-tool" class="form-select" multiple size="8" bind:value={form.resourceIds} on:change={() => form.area = ''}>
-              {#each selectableResources as r}
-                <option value={r.resourceId}>{r.name}</option>
-              {/each}
-            </select>
-            <div class="form-text">Ctrl/Cmd+click to select multiple tools.</div>
-            {#if selectedResources.length}
-              <p class="text-muted mt-2 mb-0">{selectedResources.length} tool(s) selected: {selectedResources.map(r => r.name).join(', ')}</p>
-              {#if selectedResources.some((r) => r.imageUrl)}
-                <div class="d-flex flex-wrap gap-2 mt-2">
-                  {#each selectedResources.filter((r) => r.imageUrl) as r}
-                    <figure class="card p-2 mb-0" style="width: 110px;">
-                      <img class="card-img-top rounded" style="height: 74px; object-fit: cover;" src={r.imageUrl} alt={r.name} />
-                      <figcaption class="small text-muted">{r.name}</figcaption>
-                    </figure>
-                  {/each}
-                </div>
+            </div>
+          {:else}
+            <div>
+              <label class="form-label" for="form-area">Area <span class="text-danger" aria-hidden="true">*</span></label>
+              <select id="form-area" class="form-select" bind:value={form.area} on:change={() => form.resourceIds = []}>
+                <option value="">Select area...</option>
+                {#each areas as a}
+                  <option value={a.name}>{a.name}</option>
+                {/each}
+              </select>
+              {#if selectedArea}
+                <p class="text-muted mt-2 mb-0">This will create reservations for {selectedAreaResources.length} reservable tool(s): {selectedAreaResources.map(r => r.name).join(', ')}</p>
+                {#if selectedAreaResources.some((r) => r.imageUrl)}
+                  <div class="d-flex flex-wrap gap-2 mt-2">
+                    {#each selectedAreaResources.filter((r) => r.imageUrl) as r}
+                      <figure class="card p-2 mb-0" style="width: 110px;">
+                        <img class="card-img-top rounded" style="height: 74px; object-fit: cover;" src={r.imageUrl} alt={r.name} />
+                        <figcaption class="small text-muted">{r.name}</figcaption>
+                      </figure>
+                    {/each}
+                  </div>
+                {/if}
               {/if}
-            {/if}
-          </div>
+            </div>
+            <div>
+              <label class="form-label" for="form-tool">Tools <span class="text-danger" aria-hidden="true">*</span></label>
+              <div class="border rounded p-2" style="max-height: 240px; overflow-y: auto;" on:change={() => form.area = ''}>
+                {#each selectableResources as r}
+                  {@const statusId = Number(r.statusId)}
+                  <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1}>
+                    <input class="form-check-input" type="checkbox" value={String(r.resourceId)} bind:group={form.resourceIds} disabled={statusId !== 1} />
+                    <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
+                    <span class="flex-grow-1">{r.name}</span>
+                    {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && r.historyUrl}
+                      <a href={r.historyUrl} target="_blank" rel="noreferrer" class="small">history</a>
+                    {/if}
+                  </label>
+                {/each}
+              </div>
+              <div class="form-text">Select one or more green/yellow tools. Red-tagged tools are not reservable.</div>
+              {#if selectedResources.length}
+                <p class="text-muted mt-2 mb-0">{selectedResources.length} tool(s) selected: {selectedResources.map(r => r.name).join(', ')}</p>
+                {#if selectedResources.some((r) => r.imageUrl)}
+                  <div class="d-flex flex-wrap gap-2 mt-2">
+                    {#each selectedResources.filter((r) => r.imageUrl) as r}
+                      <figure class="card p-2 mb-0" style="width: 110px;">
+                        <img class="card-img-top rounded" style="height: 74px; object-fit: cover;" src={r.imageUrl} alt={r.name} />
+                        <figcaption class="small text-muted">{r.name}</figcaption>
+                      </figure>
+                    {/each}
+                  </div>
+                {/if}
+              {/if}
+            </div>
+          {/if}
           <div>
             <label class="form-label" for="form-date">Date <span class="text-danger" aria-hidden="true">*</span></label>
             <input id="form-date" class="form-control" type="date" bind:value={form.date} />
@@ -465,17 +647,26 @@
               <input id="form-end" class="form-control" type="time" bind:value={form.end} />
             </div>
           </div>
-          <div>
-            <label class="form-label" for="form-title">Title</label>
-            <input id="form-title" class="form-control" type="text" bind:value={form.title} placeholder="What are you making?" />
+          {#if admin}
+            <div>
+              <label class="form-label" for="form-title">Title</label>
+              <input id="form-title" class="form-control" type="text" bind:value={form.title} placeholder="What are you making?" />
+            </div>
+            <div>
+              <label class="form-label" for="form-description">Description</label>
+              <textarea id="form-description" class="form-control" bind:value={form.description} rows="3" placeholder="Optional notes"></textarea>
+            </div>
+          {/if}
+          <div class="d-flex gap-2">
+            <button class="btn btn-primary" disabled={submitting} on:click={submitReservation}>
+              {submitting ? 'Saving...' : editingRef ? 'Update reservation' : 'Create reservation'}
+            </button>
+            {#if editingRef}
+              <button class="btn btn-outline-danger" disabled={submitting} on:click={() => cancelReservation(editingRef)}>
+                Delete reservation
+              </button>
+            {/if}
           </div>
-          <div>
-            <label class="form-label" for="form-description">Description</label>
-            <textarea id="form-description" class="form-control" bind:value={form.description} rows="3" placeholder="Optional notes"></textarea>
-          </div>
-          <button class="btn btn-primary" disabled={submitting} on:click={submitReservation}>
-            {submitting ? 'Creating...' : 'Create reservation'}
-          </button>
         </div>
       </section>
     {:else if tab === 'admin' && admin}
@@ -518,6 +709,33 @@
 {/if}
 
 <style>
+  .reservation-row { cursor: pointer; }
+  .cal-event {
+    border: 0;
+    width: 100%;
+    text-align: left;
+    padding: 0.2rem 0.35rem;
+    border-radius: 0.25rem;
+    color: #212529;
+    font-size: 0.8rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .status-dot {
+    display: inline-block;
+    width: 0.7rem;
+    height: 0.7rem;
+    border-radius: 50%;
+    flex: 0 0 auto;
+    border: 1px solid rgba(0, 0, 0, 0.15);
+  }
+  .dot-green { background-color: #198754; }
+  .dot-yellow { background-color: #ffc107; }
+  .dot-red { background-color: #dc3545; }
+  .dot-secondary { background-color: #adb5bd; }
+
   .calendar-grid {
     display: grid;
     grid-template-columns: repeat(7, 1fr);
