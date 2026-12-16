@@ -1,4 +1,5 @@
 """Email reminders and cancellation notifications."""
+
 from __future__ import annotations
 
 import logging
@@ -8,7 +9,6 @@ from email.message import EmailMessage
 
 from .config import as_bool, as_csv, get_config
 from .db import (
-    display_dt,
     get_resource,
     get_user,
     list_upcoming_reservations,
@@ -67,7 +67,9 @@ def reminder_body(user: dict, reservation: dict, resource: dict) -> str:
     )
 
 
-def cancellation_body(user: dict, reservation: dict, resource: dict, actor_name: str) -> str:
+def cancellation_body(
+    user: dict, reservation: dict, resource: dict, actor_name: str
+) -> str:
     return (
         f"Hi {user.get('firstName') or user.get('email')},\n\n"
         f"A reservation was cancelled by {actor_name}:\n\n"

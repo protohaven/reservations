@@ -1,7 +1,7 @@
 """Booked Scheduler-compatible API used by api.protohaven.org."""
+
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from flask import Blueprint, abort, jsonify, request
@@ -13,20 +13,18 @@ from .db import (
     delete_resource,
     delete_user,
     get_group,
-    get_resource,
     get_reservation_by_ref,
+    get_resource,
     list_groups,
     list_reservations,
     list_resources,
     list_users,
     parse_dt,
-    update_booked_user,
-    update_resource,
-)
-from .db import (
     set_group_permissions,
     set_group_users,
     sync_area_groups,
+    update_booked_user,
+    update_resource,
 )
 from .notifications import notify_cancellation
 from .services import make_reservations, validate_reservation_input
@@ -62,6 +60,7 @@ def _reservation_payload(reservation: dict[str, Any]) -> dict[str, Any]:
 
 
 # --------------------------- Resources ---------------------------
+
 
 @bp.route("/Resources/", methods=["GET"])
 def resources_index():
@@ -107,6 +106,7 @@ def resources_create():
 
 
 # --------------------------- Reservations ---------------------------
+
 
 @bp.route("/Reservations/", methods=["GET"])
 def reservations_index():
@@ -189,6 +189,7 @@ def reservation_delete(reference_number: str):
 
 # --------------------------- Users ---------------------------
 
+
 @bp.route("/Users/", methods=["GET"])
 def users_index():
     return jsonify({"users": list_users(), "links": [], "message": None})
@@ -232,6 +233,7 @@ def user_delete(user_id: int):
 
 
 # --------------------------- Groups ---------------------------
+
 
 @bp.route("/Groups/<int:group_id>", methods=["GET"])
 def group_detail(group_id: int):

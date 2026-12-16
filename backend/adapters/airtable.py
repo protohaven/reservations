@@ -2,6 +2,7 @@
 
 Run with: python -m backend.adapters.airtable --apply
 """
+
 from __future__ import annotations
 
 import argparse
@@ -16,9 +17,6 @@ from ..db import (
     create_resource,
     find_resource_by_tool_code,
     get_resource,
-    list_resources,
-    resource_area,
-    resource_tool_code,
     update_resource,
 )
 
@@ -73,9 +71,17 @@ def _scalar(value: Any) -> Any:
     return value
 
 
-def sync_airtable(apply: bool = True, filter_codes: set[str] | None = None, exclude_areas: set[str] | None = None) -> list[str]:
-    if not as_bool(get_config("airtable/enabled"), default=False) and not get_config("airtable/token"):
-        raise RuntimeError("Airtable is not configured (set airtable/enabled=true and airtable/token)")
+def sync_airtable(
+    apply: bool = True,
+    filter_codes: set[str] | None = None,
+    exclude_areas: set[str] | None = None,
+) -> list[str]:
+    if not as_bool(get_config("airtable/enabled"), default=False) and not get_config(
+        "airtable/token"
+    ):
+        raise RuntimeError(
+            "Airtable is not configured (set airtable/enabled=true and airtable/token)"
+        )
 
     log.info("Fetching Airtable areas...")
     areas_raw = _fetch_table(str(get_config("airtable/tables/areas")))
@@ -96,17 +102,20 @@ def sync_airtable(apply: bool = True, filter_codes: set[str] | None = None, excl
     tool_name_field = str(get_config("airtable/fields/tools/name", "Tool Name"))
     tool_area_field = str(get_config("airtable/fields/tools/area", "Shop Area"))
     tool_code_field = str(get_config("airtable/fields/tools/tool_code", "Tool Code"))
-    clearance_field = str(get_config("airtable/fields/tools/clearance_code", "Clearance Code"))
+    clearance_field = str(
+        get_config("airtable/fields/tools/clearance_code", "Clearance Code")
+    )
     status_field = str(get_config("airtable/fields/tools/status", "Current Status"))
     reservable_field = str(get_config("airtable/fields/tools/reservable", "Reservable"))
-    booked_id_field = str(get_config("airtable/fields/tools/booked_resource_id", "BookedResourceId"))
+    booked_id_field = str(
+        get_config("airtable/fields/tools/booked_resource_id", "BookedResourceId")
+    )
 
     changes: list[str] = []
     filter_codes = {c.upper() for c in (filter_codes or set())}
     exclude_areas = {a.lower() for a in (exclude_areas or set())}
 
     for record in tools_raw:
-        fields = record.get("fields", {})
         tool_name = str(_field(record, tool_name_field) or "").strip()
         if not tool_name:
             continue
@@ -121,7 +130,11 @@ def sync_airtable(apply: bool = True, filter_codes: set[str] | None = None, excl
             continue
         reservable = bool(_field(record, reservable_field, False))
         status_text = str(_field(record, status_field) or "").strip().lower()
-        status = 1 if status_text.startswith(("green", "yellow", "available", "operational")) else 2
+        status = (
+            1
+            if status_text.startswith(("green", "yellow", "available", "operational"))
+            else 2
+        )
         clearance = _linked_name(_field(record, clearance_field), {}) or ""
         color = area_colors.get(area) or ""
         name = f"{area} - {tool_name}"
@@ -133,9 +146,15 @@ def sync_airtable(apply: bool = True, filter_codes: set[str] | None = None, excl
 
         attrs = []
         for attr_id, value in (
-            (int(get_config("booked/resource_custom_attribute/tool_code", 3)), tool_code),
+            (
+                int(get_config("booked/resource_custom_attribute/tool_code", 3)),
+                tool_code,
+            ),
             (int(get_config("booked/resource_custom_attribute/area", 2)), area),
-            (int(get_config("booked/resource_custom_attribute/clearance_code", 4)), clearance),
+            (
+                int(get_config("booked/resource_custom_attribute/clearance_code", 4)),
+                clearance,
+            ),
         ):
             if value is not None:
                 attrs.append({"attributeId": attr_id, "attributeValue": value})
@@ -159,7 +178,9 @@ def sync_airtable(apply: bool = True, filter_codes: set[str] | None = None, excl
         }
         existing = get_resource(int(resource["resourceId"]))
         if _resource_changed(existing, payload):
-            changes.append(f"{'Update' if apply else 'Would update'} #{resource['resourceId']} {name}")
+            changes.append(
+                f"{'Update' if apply else 'Would update'} #{resource['resourceId']} {name}"
+            )
             if apply:
                 update_resource(int(resource["resourceId"]), payload)
         else:
@@ -178,8 +199,7 @@ def _resource_changed(resource: dict[str, Any], payload: dict[str, Any]) -> bool
                 for a in resource.get("customAttributes", [])
             }
             wanted = {
-                str(a.get("attributeId")): str(a.get("attributeValue"))
-                for a in value
+                str(a.get("attributeId")): str(a.get("attributeValue")) for a in value
             }
             if current != wanted:
                 return True
@@ -189,8 +209,12 @@ def _resource_changed(resource: dict[str, Any], payload: dict[str, Any]) -> bool
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Sync Airtable tools/areas into resources")
-    parser.add_argument("--apply", action="store_true", help="Apply changes (default is dry-run)")
+    parser = argparse.ArgumentParser(
+        description="Sync Airtable tools/areas into resources"
+    )
+    parser.add_argument(
+        "--apply", action="store_true", help="Apply changes (default is dry-run)"
+    )
     parser.add_argument("--filter", help="Comma-separated tool codes to restrict sync")
     parser.add_argument("--exclude-areas", help="Comma-separated area names to exclude")
     parser.add_argument("--verbose", action="store_true", help="Verbose logging")
@@ -213,7 +237,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     for change in changes:
         print(change)
-    print(f"{len(changes)} change(s) {'applied' if args.apply else 'detected (dry-run)'}")
+    print(
+        f"{len(changes)} change(s) {'applied' if args.apply else 'detected (dry-run)'}"
+    )
     return 0
 
 

@@ -1,10 +1,11 @@
 """Flask application factory."""
+
 from __future__ import annotations
 
 import logging
 import os
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, send_from_directory
 
 from . import api, auth, booked_api
 from .config import as_bool, get_config
@@ -19,7 +20,9 @@ def create_app() -> Flask:
     app.config["JSONIFY_PRETTYPRINT_REGULAR"] = False
 
     logging.basicConfig(
-        level=getattr(logging, str(get_config("general/log_level", "INFO")).upper(), logging.INFO),
+        level=getattr(
+            logging, str(get_config("general/log_level", "INFO")).upper(), logging.INFO
+        ),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
 
@@ -53,7 +56,9 @@ def create_app() -> Flask:
     @app.route("/", defaults={"path": ""})
     @app.route("/<path:path>")
     def spa(path: str):
-        if path.startswith(("api/", "auth/", "Resources", "Reservations", "Users", "Groups")):
+        if path.startswith(
+            ("api/", "auth/", "Resources", "Reservations", "Users", "Groups")
+        ):
             return jsonify({"error": "not found"}), 404
         full_path = os.path.join(STATIC_DIR, path) if path else ""
         if path and os.path.isfile(full_path):

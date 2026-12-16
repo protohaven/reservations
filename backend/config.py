@@ -1,4 +1,5 @@
 """YAML configuration with environment substitution."""
+
 import os
 import re
 from functools import lru_cache
@@ -34,6 +35,7 @@ _ENV_SUB_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\}")
 
 def _substitute(value: str, env: dict[str, str]) -> str:
     """Replace ${VAR} and ${VAR:-default} in a string."""
+
     def repl(match: re.Match) -> str:
         var = match.group(1)
         default = match.group(2)
@@ -42,6 +44,7 @@ def _substitute(value: str, env: dict[str, str]) -> str:
         if default is not None:
             return default
         return match.group(0)
+
     return _ENV_SUB_RE.sub(repl, value)
 
 

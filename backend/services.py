@@ -1,10 +1,11 @@
 """Higher-level reservation/resource operations."""
+
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .config import as_bool, get_config
+from .config import get_config
 from .db import (
     TZ,
     create_reservation,
@@ -17,7 +18,6 @@ from .db import (
     list_resources,
     parse_dt,
     resource_area,
-    resource_tool_code,
 )
 
 UTC = timezone.utc
@@ -40,24 +40,36 @@ def _limits_for(user: dict[str, Any]) -> dict[str, Any]:
     return defaults
 
 
-def _enforce_user_limits(user: dict[str, Any], start: datetime, duration_hours: float) -> None:
+def _enforce_user_limits(
+    user: dict[str, Any], start: datetime, duration_hours: float
+) -> None:
     limits = _limits_for(user)
     max_duration = limits.get("max_duration_hours")
     if max_duration not in (None, 0) and duration_hours > float(max_duration):
-        raise LimitError(f"Reservation exceeds the maximum duration of {max_duration} hours")
+        raise LimitError(
+            f"Reservation exceeds the maximum duration of {max_duration} hours"
+        )
     lead_days = limits.get("lead_time_days")
     if lead_days not in (None, 0):
         now = datetime.now(UTC)
         if start > now + timedelta(days=float(lead_days)):
-            raise LimitError(f"Reservations may only be made up to {lead_days} days in advance")
+            raise LimitError(
+                f"Reservations may only be made up to {lead_days} days in advance"
+            )
 
     now = datetime.now(UTC)
     existing = list_reservations(user_id=int(user["id"]))
     max_active = limits.get("max_active")
     if max_active not in (None, 0):
-        active = [r for r in existing if parse_dt(r["endDate"]) and parse_dt(r["endDate"]) > now]
+        active = [
+            r
+            for r in existing
+            if parse_dt(r["endDate"]) and parse_dt(r["endDate"]) > now
+        ]
         if len(active) >= int(max_active):
-            raise LimitError(f"You already have {len(active)} upcoming reservation(s); limit is {max_active}")
+            raise LimitError(
+                f"You already have {len(active)} upcoming reservation(s); limit is {max_active}"
+            )
     max_week = limits.get("max_per_week")
     if max_week not in (None, 0):
         local_start = start.astimezone(TZ)
@@ -72,14 +84,18 @@ def _enforce_user_limits(user: dict[str, Any], start: datetime, duration_hours: 
             and week_start <= parse_dt(r["startDate"]).astimezone(TZ) < week_end
         ]
         if len(this_week) >= int(max_week):
-            raise LimitError(f"You already have {len(this_week)} reservation(s) this week; limit is {max_week}")
+            raise LimitError(
+                f"You already have {len(this_week)} reservation(s) this week; limit is {max_week}"
+            )
 
 
 def can_bypass_limits(user_id: int) -> bool:
     return is_admin_user(user_id) or is_automation_user(user_id)
 
 
-def validate_reservation_input(data: dict[str, Any]) -> tuple[list[int], datetime, datetime]:
+def validate_reservation_input(
+    data: dict[str, Any],
+) -> tuple[list[int], datetime, datetime]:
     start = parse_dt(data.get("startDateTime") or data.get("startDate"))
     end = parse_dt(data.get("endDateTime") or data.get("endDate"))
     if not start or not end:
@@ -135,7 +151,9 @@ def make_reservations(
     out = []
     for rid in resource_ids:
         out.append(
-            create_reservation(user_id, rid, start, end, title=title, description=description)
+            create_reservation(
+                user_id, rid, start, end, title=title, description=description
+            )
         )
     return out
 

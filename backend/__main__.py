@@ -1,7 +1,8 @@
 """Run the reservation system with waitress."""
+
 import os
 
-from waitress import serve
+from waitress import serve  # type: ignore[import-untyped]
 
 from .app import create_app
 from .config import get_config

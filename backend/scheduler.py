@@ -1,4 +1,5 @@
 """In-process reminder scheduler."""
+
 from __future__ import annotations
 
 import logging

@@ -1,13 +1,17 @@
 """Session-authenticated API for the Svelte frontend."""
-from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from typing import Any
+from __future__ import annotations
 
 from flask import Blueprint, jsonify, request
 
 from .auth import admin_required, current_user, login_required
-from .db import get_resource, list_reservations, list_resources, parse_dt, set_resource_status
+from .db import (
+    get_resource,
+    list_reservations,
+    list_resources,
+    parse_dt,
+    set_resource_status,
+)
 from .notifications import notify_cancellation
 from .services import (
     LimitError,

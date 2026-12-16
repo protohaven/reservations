@@ -1,4 +1,5 @@
 """Run a resource adapter by name."""
+
 import sys
 
 from .airtable import main as airtable_main

@@ -1,16 +1,18 @@
 """SQLite storage helpers for the reservation system."""
+
 from __future__ import annotations
 
 import json
 import os
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable, Optional
+from typing import Any, Optional
 
 from flask import g
 
-from .config import as_bool, as_csv, get_config
+from .config import as_csv, get_config
 
 TZ = timezone(timedelta(hours=-5))  # America/New_York, fixed offset for this app
 UTC = timezone.utc
@@ -78,7 +80,7 @@ def close_db(_exc=None) -> None:
 
 
 @contextmanager
-def db() -> Iterable[sqlite3.Connection]:
+def db() -> Iterator[sqlite3.Connection]:
     conn = _connect()
     try:
         yield conn
@@ -176,9 +178,7 @@ CREATE INDEX IF NOT EXISTS idx_reservations_user ON reservations(user_id);
 def init_db() -> None:
     with db() as conn:
         conn.executescript(SCHEMA)
-        conn.execute(
-            "INSERT OR IGNORE INTO schedules(id, name) VALUES (1, 'Default')"
-        )
+        conn.execute("INSERT OR IGNORE INTO schedules(id, name) VALUES (1, 'Default')")
         conn.execute(
             "INSERT OR IGNORE INTO groups(id, name, is_members, created_at) "
             "VALUES (1, 'Members', 1, ?)",
@@ -200,6 +200,7 @@ def init_db() -> None:
 
 
 # ----------------------------- users -----------------------------
+
 
 def _user_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     return {
@@ -392,6 +393,7 @@ def delete_user(user_id: int) -> None:
 
 
 # ----------------------------- resources -----------------------------
+
 
 def _parse_attributes(raw: str) -> list[dict[str, Any]]:
     try:
@@ -592,6 +594,7 @@ def find_resource_by_tool_code(tool_code: str) -> Optional[dict[str, Any]]:
 
 # ----------------------------- groups -----------------------------
 
+
 def list_groups() -> list[dict[str, Any]]:
     with db() as conn:
         rows = conn.execute("SELECT * FROM groups ORDER BY id").fetchall()
@@ -670,6 +673,7 @@ def ensure_members_group_id() -> int:
 
 # ----------------------------- reservations -----------------------------
 
+
 def _reservation_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     resource = get_resource(row["resource_id"])
     return {
@@ -740,11 +744,15 @@ def list_reservations(
 
 
 def _next_reference(conn: sqlite3.Connection) -> str:
-    row = conn.execute("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM reservations").fetchone()
+    row = conn.execute(
+        "SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM reservations"
+    ).fetchone()
     return f"R{int(row['next_id']):08d}"
 
 
-def _overlaps(conn: sqlite3.Connection, resource_id: int, start: datetime, end: datetime) -> bool:
+def _overlaps(
+    conn: sqlite3.Connection, resource_id: int, start: datetime, end: datetime
+) -> bool:
     row = conn.execute(
         "SELECT 1 FROM reservations WHERE resource_id = ? AND "
         "start_time < ? AND end_time > ? LIMIT 1",

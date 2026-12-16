@@ -14,6 +14,7 @@ def test_dev_login_and_me(client):
     assert resp.get_json()["user"]["email"] == "member@example.org"
     assert resp.get_json()["admin"] is False
 
+
 def test_non_admin_cannot_list_other_users_reservations(client):
     client.post(
         "/auth/dev-login",

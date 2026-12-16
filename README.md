@@ -162,9 +162,12 @@ reached. Cancellation emails are sent immediately after a reservation is
 cancelled. Use `EMAIL_BACKEND=console` for development and `smtp` for
 production.
 
-## Tests
+## Tests and pre-commit
 
 ```bash
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/pre-commit install
+.venv/bin/pre-commit run --all-files
 .venv/bin/pytest -q backend/tests
 ```
 

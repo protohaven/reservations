@@ -117,9 +117,7 @@ def test_user_and_group_compat(client):
     resp = client.get("/Users/")
     assert any(u["id"] == user_id for u in resp.get_json()["users"])
 
-    resp = client.post(
-        f"/Groups/1/Users", json={"userIds": [user_id, 103]}
-    )
+    resp = client.post("/Groups/1/Users", json={"userIds": [user_id, 103]})
     assert resp.status_code == 200
     assert f"/Web/Services/Users/{user_id}" in resp.get_json()["users"]
 
@@ -129,7 +127,9 @@ def test_user_and_group_compat(client):
         "/Groups/1/Permissions",
         json={"permissions": [r1["resourceId"], r2["resourceId"]]},
     )
-    assert f"/Web/Services/Resources/{r1['resourceId']}" in resp.get_json()["permissions"]
+    assert (
+        f"/Web/Services/Resources/{r1['resourceId']}" in resp.get_json()["permissions"]
+    )
 
 
 def test_area_reservation_expands(client):

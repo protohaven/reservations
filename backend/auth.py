@@ -1,4 +1,5 @@
 """OIDC relying-party auth, sessions, and decorators."""
+
 from __future__ import annotations
 
 import secrets
@@ -115,7 +116,10 @@ def login():
     if not _oidc_enabled():
         if as_bool(get_config("auth/dev_mode"), default=False):
             return redirect("/?login=dev")
-        return "OIDC is not configured (set oidc/issuer, oidc/client_id, oidc/client_secret)", 503
+        return (
+            "OIDC is not configured (set oidc/issuer, oidc/client_id, oidc/client_secret)",
+            503,
+        )
     if as_bool(get_config("auth/dev_mode"), default=False):
         return redirect("/?login=dev")
     discovery = _discovery()
@@ -144,7 +148,11 @@ def callback():
         )
     state = request.args.get("state")
     expected_state = session.pop("oidc_state", None)
-    if not state or not expected_state or not secrets.compare_digest(state, expected_state):
+    if (
+        not state
+        or not expected_state
+        or not secrets.compare_digest(state, expected_state)
+    ):
         return "Invalid OIDC state", 400
     code = request.args.get("code")
     if not code:
@@ -199,7 +207,7 @@ def dev_login():
         abort(404)
     data = request.get_json(silent=True) or request.form
     email = str(data.get("email") or "").strip()
-    name = str(data.get("name") or email.split("@")[0]).strip()
+    name = str(data.get("name") or email.split("@", maxsplit=1)[0]).strip()
     if not email:
         return jsonify({"error": "email is required"}), 400
     roles = as_csv(data.get("roles") or get_config("auth/dev_roles"))
