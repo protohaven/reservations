@@ -57,11 +57,12 @@ def reservations():
     user = current_user()
     if not user:
         return jsonify({"error": "authentication required"}), 401
-    user_id = None
-    if only_mine and not user.get("isAdmin"):
+    if not user.get("isAdmin"):
         user_id = int(user["id"])
     elif only_mine:
         user_id = int(user["id"])
+    else:
+        user_id = None
     rows = list_reservations(start=start, end=end, user_id=user_id)
     # Enrich rows with user email for admin list views.
     from .db import get_user
