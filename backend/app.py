@@ -1,0 +1,66 @@
+"""Flask application factory."""
+from __future__ import annotations
+
+import logging
+import os
+
+from flask import Flask, jsonify, request, send_from_directory
+
+from . import api, auth, booked_api
+from .config import as_bool, get_config
+from .db import close_db, init_db
+
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+
+
+def create_app() -> Flask:
+    app = Flask(__name__, static_folder=STATIC_DIR, static_url_path="/static")
+    app.secret_key = get_config("app/secret_key") or "dev-secret-change-me"
+    app.config["JSONIFY_PRETTYPRINT_REGULAR"] = False
+
+    logging.basicConfig(
+        level=getattr(logging, str(get_config("general/log_level", "INFO")).upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+
+    init_db()
+    app.teardown_appcontext(close_db)
+
+    app.register_blueprint(auth.bp)
+    app.register_blueprint(api.bp)
+    app.register_blueprint(booked_api.bp)
+
+    @app.after_request
+    def add_cors_headers(response):
+        origins = get_config("server/cors_origins")
+        if origins and as_bool(get_config("server/cors_enabled"), default=False):
+            response.headers.setdefault("Access-Control-Allow-Origin", str(origins))
+            response.headers.setdefault("Access-Control-Allow-Credentials", "true")
+            response.headers.setdefault(
+                "Access-Control-Allow-Headers",
+                "Content-Type, X-Booked-ApiId, X-Booked-ApiKey, Authorization",
+            )
+            response.headers.setdefault(
+                "Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+            )
+        return response
+
+    @app.get("/health")
+    def health():
+        return jsonify({"status": "ok"})
+
+    # Serve the built Svelte frontend (SPA fallback).
+    @app.route("/", defaults={"path": ""})
+    @app.route("/<path:path>")
+    def spa(path: str):
+        if path.startswith(("api/", "auth/", "Resources", "Reservations", "Users", "Groups")):
+            return jsonify({"error": "not found"}), 404
+        full_path = os.path.join(STATIC_DIR, path) if path else ""
+        if path and os.path.isfile(full_path):
+            return send_from_directory(STATIC_DIR, path)
+        index = os.path.join(STATIC_DIR, "index.html")
+        if os.path.isfile(index):
+            return send_from_directory(STATIC_DIR, "index.html")
+        return jsonify({"app": get_config("app/name"), "status": "ok"})
+
+    return app

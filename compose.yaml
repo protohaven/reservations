@@ -1,0 +1,46 @@
+services:
+  reservations:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      LOG_LEVEL: INFO
+      APP_NAME: Protohaven Reservations
+      SESSION_SECRET: dev-secret-change-me
+      SQLITE_PATH: /data/reservations.db
+      AUTH_DEV_MODE: "true"
+      DEV_ROLES: Admin
+      ADMIN_ROLES: Admin
+      API_SERVER_ROLE: Admin
+      BOOKED_API_ID: protohaven_api
+      BOOKED_API_KEY: dev-booked-key
+      BOOKED_BASE_URL: http://localhost:8000
+      BOOKED_SCHEDULE_ID: "1"
+      BOOKED_TOOL_TYPE_ID: "1"
+      BOOKED_MEMBERS_GROUP_ID: "1"
+      BOOKED_AUTOMATION_USER_ID: "103"
+      BOOKED_ATTR_AREA: "2"
+      BOOKED_ATTR_TOOL_CODE: "3"
+      BOOKED_ATTR_CLEARANCE_CODE: "4"
+      RESERVATION_MAX_ACTIVE: "4"
+      RESERVATION_MAX_PER_WEEK: "10"
+      RESERVATION_MAX_DURATION_HOURS: "4"
+      RESERVATION_LEAD_TIME_DAYS: "14"
+      EMAIL_BACKEND: console
+      EMAIL_FROM: reservations@protohaven.org
+      REMINDERS_ENABLED: "true"
+      REMINDER_HOURS_BEFORE: "24"
+      CANCELLATION_EMAIL_ENABLED: "true"
+      CANCELLATION_INCLUDE_ADMINS: "true"
+      AIRTABLE_ENABLED: "false"
+      # OIDC configuration (used when AUTH_DEV_MODE=false)
+      OIDC_ISSUER: ""
+      OIDC_CLIENT_ID: ""
+      OIDC_CLIENT_SECRET: ""
+      OIDC_REDIRECT_URI: ""
+    volumes:
+      - reservations_data:/data
+    restart: unless-stopped
+
+volumes:
+  reservations_data:

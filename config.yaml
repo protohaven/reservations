@@ -1,0 +1,94 @@
+general:
+  log_level: ${LOG_LEVEL:-INFO}
+
+app:
+  name: ${APP_NAME:-Protohaven Reservations}
+  secret_key: ${SESSION_SECRET:-dev-secret-change-me}
+
+server:
+  host: ${HOST:-0.0.0.0}
+  port: ${PORT:-8000}
+  cors_enabled: ${CORS_ENABLED:-false}
+  cors_origins: ${CORS_ORIGINS:-http://localhost:5173}
+
+database:
+  path: ${SQLITE_PATH:-reservations.db}
+
+auth:
+  # When true, /auth/dev-login is available and OIDC is bypassed.
+  dev_mode: ${AUTH_DEV_MODE:-true}
+  dev_roles: ${DEV_ROLES:-Admin}
+  # OIDC roles (from the OIDC provider's `roles` claim) that grant admin access.
+  admin_roles: ${ADMIN_ROLES:-Admin}
+  # Legacy/alternative single role name, configurable per deployment.
+  api_server_role: ${API_SERVER_ROLE:-Admin}
+
+oidc:
+  issuer: ${OIDC_ISSUER:-}
+  client_id: ${OIDC_CLIENT_ID:-}
+  client_secret: ${OIDC_CLIENT_SECRET:-}
+  redirect_uri: ${OIDC_REDIRECT_URI:-}
+  scopes: ${OIDC_SCOPES:-openid profile email}
+
+booked:
+  # Credentials used by api.protohaven.org to call the Booked-compatible API.
+  id: ${BOOKED_API_ID:-protohaven_api}
+  key: ${BOOKED_API_KEY:-dev-booked-key}
+  base_url: ${BOOKED_BASE_URL:-http://localhost:8000}
+  schedule_id: ${BOOKED_SCHEDULE_ID:-1}
+  tool_type_id: ${BOOKED_TOOL_TYPE_ID:-1}
+  members_group_id: ${BOOKED_MEMBERS_GROUP_ID:-1}
+  automation_user_id: ${BOOKED_AUTOMATION_USER_ID:-103}
+  resource_custom_attribute:
+    area: ${BOOKED_ATTR_AREA:-2}
+    tool_code: ${BOOKED_ATTR_TOOL_CODE:-3}
+    clearance_code: ${BOOKED_ATTR_CLEARANCE_CODE:-4}
+
+reservations:
+  limits:
+    default:
+      max_active: ${RESERVATION_MAX_ACTIVE:-4}
+      max_per_week: ${RESERVATION_MAX_PER_WEEK:-10}
+      max_duration_hours: ${RESERVATION_MAX_DURATION_HOURS:-4}
+      lead_time_days: ${RESERVATION_LEAD_TIME_DAYS:-14}
+    overrides:
+      # "member@example.org":
+      #   max_active: 2
+      # "Staff":
+      #   max_active: 0
+
+email:
+  backend: ${EMAIL_BACKEND:-console}
+  from: ${EMAIL_FROM:-reservations@protohaven.org}
+  smtp_host: ${SMTP_HOST:-}
+  smtp_port: ${SMTP_PORT:-587}
+  smtp_user: ${SMTP_USER:-}
+  smtp_password: ${SMTP_PASSWORD:-}
+  smtp_tls: ${SMTP_TLS:-true}
+  reminders:
+    enabled: ${REMINDERS_ENABLED:-true}
+    hours_before: ${REMINDER_HOURS_BEFORE:-24}
+  cancellation_email:
+    enabled: ${CANCELLATION_EMAIL_ENABLED:-true}
+    include_admins: ${CANCELLATION_INCLUDE_ADMINS:-true}
+    admin_emails: ${CANCELLATION_ADMIN_EMAILS:-}
+
+airtable:
+  enabled: ${AIRTABLE_ENABLED:-false}
+  token: ${AIRTABLE_TOKEN:-}
+  base_id: ${AIRTABLE_BASE_ID:-}
+  tables:
+    areas: ${AIRTABLE_AREAS_TABLE:-}
+    tools: ${AIRTABLE_TOOLS_TABLE:-}
+  fields:
+    areas:
+      name: ${AIRTABLE_AREA_NAME_FIELD:-Name}
+      color: ${AIRTABLE_AREA_COLOR_FIELD:-Color}
+    tools:
+      name: ${AIRTABLE_TOOL_NAME_FIELD:-Tool Name}
+      area: ${AIRTABLE_TOOL_AREA_FIELD:-Shop Area}
+      tool_code: ${AIRTABLE_TOOL_CODE_FIELD:-Tool Code}
+      clearance_code: ${AIRTABLE_TOOL_CLEARANCE_FIELD:-Clearance Code}
+      status: ${AIRTABLE_TOOL_STATUS_FIELD:-Current Status}
+      reservable: ${AIRTABLE_TOOL_RESERVABLE_FIELD:-Reservable}
+      booked_resource_id: ${AIRTABLE_TOOL_BOOKED_RESOURCE_ID_FIELD:-BookedResourceId}
