@@ -679,6 +679,7 @@ def _reservation_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "reservationId": row["id"],
         "resourceId": row["resource_id"],
         "userId": row["user_id"],
+        "userid": row["user_id"],
         "title": row["title"],
         "description": row["description"],
         "startDate": display_dt(row["start_time"]),

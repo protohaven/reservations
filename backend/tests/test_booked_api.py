@@ -74,6 +74,7 @@ def test_reservation_booked_compat(client):
     assert created["referenceNumber"]
     assert created["resourceId"] == resource["resourceId"]
     assert created["userId"] == 103
+    assert created["userid"] == 103
     assert created["startDate"] == start
     assert created["endDate"] == end
 
