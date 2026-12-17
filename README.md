@@ -47,7 +47,7 @@ Key sections:
 
 - `auth/*` — dev mode, OIDC roles, admin access
 - `oidc/*` — OIDC client settings matching `protohaven_api/oidc_service`
-- `booked/*` — Booked API credentials and custom attribute IDs
+- `booked/*` — Booked API credentials, custom attribute IDs, and optional Booked reservation polling
 - `reservations/limits/*` — per-user limits
 - `email/*` — reminder/cancellation delivery (`console` or `smtp`)
 - `airtable/*` — Airtable base/token/table/field mapping and refresh interval
@@ -77,6 +77,25 @@ at this service, and keep the custom attribute IDs (`area`, `tool_code`,
 
 The SvelteKit frontend uses session-authenticated `/api/*` routes for auth,
 resources, areas, and reservations.
+
+## Booked reservation sync
+
+To mirror reservations from a legacy Booked Scheduler instance, configure:
+
+```yaml
+booked:
+  sync:
+    enabled: true
+    base_url: https://reserve.protohaven.org/Web/Services/
+    interval_seconds: 1800
+    jitter_seconds: 120
+```
+
+When enabled, the background scheduler polls `Reservations/` from that Booked
+API at startup and roughly every 30 minutes with a small random offset. Imported
+reservations are stamped with `source=booked`, upserted by reference number, and
+stale imported rows in the sync window are removed. Local reservations are never
+modified by the sync.
 
 ## Airtable resources
 

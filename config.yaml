@@ -45,6 +45,14 @@ booked:
     area: ${BOOKED_ATTR_AREA:-2}
     tool_code: ${BOOKED_ATTR_TOOL_CODE:-3}
     clearance_code: ${BOOKED_ATTR_CLEARANCE_CODE:-4}
+  sync:
+    # Poll a legacy Booked Scheduler API and mirror reservations locally.
+    enabled: ${BOOKED_SYNC_ENABLED:-false}
+    base_url: ${BOOKED_SYNC_BASE_URL:-}
+    interval_seconds: ${BOOKED_SYNC_INTERVAL_SECONDS:-1800}
+    jitter_seconds: ${BOOKED_SYNC_JITTER_SECONDS:-120}
+    lookback_days: ${BOOKED_SYNC_LOOKBACK_DAYS:-30}
+    lookahead_days: ${BOOKED_SYNC_LOOKAHEAD_DAYS:-180}
 
 reservations:
   business_hours:
