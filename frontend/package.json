@@ -6,14 +6,18 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:component": "cypress run --component",
+    "test:component:open": "cypress open --component"
   },
   "devDependencies": {
+    "@cypress/vite-dev-server": "^5.2.1",
     "@sveltejs/adapter-static": "^3.0.8",
     "@sveltejs/kit": "^2.20.0",
+    "@sveltejs/vite-plugin-svelte": "^3.1.2",
+    "cypress": "^13.13.2",
     "svelte": "^4.2.19",
-    "vite": "^5.4.11",
-    "@sveltejs/vite-plugin-svelte": "^3.1.2"
+    "vite": "^5.4.11"
   },
   "dependencies": {
     "bootstrap": "^5.3.8",

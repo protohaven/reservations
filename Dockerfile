@@ -1,4 +1,5 @@
 FROM node:20-bookworm-slim AS frontend
+ENV CYPRESS_INSTALL_BINARY=0
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm install

@@ -1,5 +1,7 @@
 """Tests for polling reservations from an external Booked API."""
 
+# pylint: disable=unused-argument
+
 from datetime import datetime, timezone
 
 from backend import booked_sync

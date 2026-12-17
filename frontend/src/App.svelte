@@ -135,8 +135,8 @@
     return 'dot-secondary';
   }
 
-  function matchesToolFilter(resource) {
-    const q = toolFilter.trim().toLowerCase();
+  function matchesToolFilter(resource, query) {
+    const q = String(query || '').trim().toLowerCase();
     if (!q) return true;
     return [resource.name, resource.area, resource.toolCode].some((value) =>
       String(value || '').toLowerCase().includes(q)
@@ -232,8 +232,12 @@
   $: selectedResourceIds = (form.resourceIds || []).map(String);
   $: selectedResources = resources.filter((r) => selectedResourceIds.includes(String(r.resourceId)));
   $: selectedEditResource = resources.find((r) => String(r.resourceId) === String(form.resourceId)) || null;
-  $: filteredCreateResources = sortToolsByStatus(selectableResources.filter(matchesToolFilter));
-  $: filteredEditResources = sortToolsByStatus(resources.filter(matchesToolFilter));
+  $: filteredCreateResources = sortToolsByStatus(
+    selectableResources.filter((r) => matchesToolFilter(r, toolFilter))
+  );
+  $: filteredEditResources = sortToolsByStatus(
+    resources.filter((r) => matchesToolFilter(r, toolFilter))
+  );
   $: pendingBusinessHours = businessHoursBetween(form.date, form.start, form.end);
 
   const TABS = ['calendar', 'list', 'new', 'admin'];
@@ -356,7 +360,13 @@
       error = 'End time must be after start time';
       return;
     }
-    if (!form.area && (!form.resourceIds || form.resourceIds.length === 0)) {
+    const isEditing = Boolean(editingRef);
+    if (isEditing) {
+      if (!form.resourceId) {
+        error = 'Select a tool';
+        return;
+      }
+    } else if (!form.area && (!form.resourceIds || form.resourceIds.length === 0)) {
       error = 'Select an area or at least one tool';
       return;
     }
@@ -367,12 +377,6 @@
     ) {
       warning = `This reservation is outside business hours (${businessHourLabel(businessHours.start)}-${businessHourLabel(businessHours.end)}).`;
     }
-    const isEditing = Boolean(editingRef);
-    if (isEditing && !form.resourceId) {
-      error = 'Select a tool';
-      return;
-    }
-
     submitting = true;
     try {
       const payload = {

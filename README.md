@@ -110,4 +110,9 @@ snapshot, so later cache refreshes do not change past reservations.
 .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/pre-commit run --all-files
 .venv/bin/pytest -q backend/tests
+cd frontend && npm run test:component && cd ..
 ```
+
+Cypress component tests can also be run interactively with
+`cd frontend && npm run test:component:open`. On a headless machine, use
+`xvfb-run -a npm run test:component`.
