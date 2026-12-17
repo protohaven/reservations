@@ -311,6 +311,7 @@ def create_reservation(
     resource: dict[str, Any],
     start: datetime,
     end: datetime,
+    *,
     title: str,
     description: Optional[str] = None,
 ) -> dict[str, Any]:
@@ -361,6 +362,7 @@ def update_reservation(
     resource: dict[str, Any],
     start: datetime,
     end: datetime,
+    *,
     title: str,
     description: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:

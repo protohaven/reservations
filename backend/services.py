@@ -256,6 +256,7 @@ def make_reservations(
     resources: list[dict[str, Any]],
     start: datetime,
     end: datetime,
+    *,
     title: str,
     description: str | None,
     bypass_limits: bool | None = None,
@@ -268,7 +269,12 @@ def make_reservations(
     for resource in resources:
         out.append(
             create_reservation(
-                user, resource, start, end, title=title, description=description
+                user,
+                resource,
+                start,
+                end,
+                title=title,
+                description=description,
             )
         )
     return out
