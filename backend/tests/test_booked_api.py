@@ -162,6 +162,19 @@ def test_non_admin_reservation_title_defaults_to_name(client):
     assert created["description"] == ""
 
 
+def test_limits_endpoint_returns_weekly_hour_summary(client):
+    client.post(
+        "/auth/dev-login",
+        json={"email": "member@example.org", "name": "Member User", "roles": "Member"},
+    )
+    resp = client.get("/api/limits")
+    assert resp.status_code == 200
+    limits = resp.get_json()["limits"]
+    assert limits["maxHoursPerWeek"] == 40.0
+    assert limits["remainingHoursThisWeek"] is not None
+    assert limits["usedHoursThisWeek"] >= 0
+
+
 def test_owner_can_edit_own_reservation(client):
     client.post(
         "/auth/dev-login",

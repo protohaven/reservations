@@ -79,6 +79,50 @@ def _has_business_time_between(
     )
 
 
+def user_limit_summary(user: dict[str, Any]) -> dict[str, Any]:
+    """Return weekly business-hour usage and remaining allowance for ``user``."""
+    limits = _limits_for(user)
+    max_week = limits.get("max_per_week")
+    max_duration = limits.get("max_duration_hours")
+    max_hours_per_week = None
+    if max_week not in (None, 0) and max_duration not in (None, 0):
+        max_hours_per_week = float(max_week) * float(max_duration)
+
+    now_local = datetime.now(TZ)
+    week_start = (now_local - timedelta(days=now_local.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    week_end = week_start + timedelta(days=7)
+
+    used_minutes = 0
+    for row in list_reservations(user_id=str(user.get("id") or user.get("sub"))):
+        start = parse_dt(row.get("startDate"))
+        end = parse_dt(row.get("endDate"))
+        if not start or not end:
+            continue
+        overlap_start = max(start, week_start)
+        overlap_end = min(end, week_end)
+        if overlap_start < overlap_end:
+            used_minutes += business_minutes(overlap_start, overlap_end)
+
+    used_hours = used_minutes / 60.0
+    remaining = None
+    if max_hours_per_week is not None:
+        remaining = max(0.0, max_hours_per_week - used_hours)
+    return {
+        "maxDurationHours": float(max_duration) if max_duration is not None else None,
+        "maxActive": (
+            int(max_active) if (max_active := limits.get("max_active")) else None
+        ),
+        "maxPerWeek": int(max_week) if max_week is not None else None,
+        "maxHoursPerWeek": max_hours_per_week,
+        "usedHoursThisWeek": round(used_hours, 2),
+        "remainingHoursThisWeek": (
+            round(remaining, 2) if remaining is not None else None
+        ),
+    }
+
+
 def _limits_for(user: dict[str, Any]) -> dict[str, Any]:
     defaults = dict(get_config("reservations/limits/default") or {})
     overrides = get_config("reservations/limits/overrides") or {}

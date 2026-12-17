@@ -19,6 +19,7 @@
   let areas = [];
   let reservations = [];
   let allReservations = false;
+  let limitSummary = null;
 
   let viewYear = new Date().getFullYear();
   let viewMonth = new Date().getMonth();
@@ -104,6 +105,26 @@
     const h = Math.floor(hour);
     const m = Math.round((hour - h) * 60);
     return `${String(h).padStart(2, '0')}:${String(m || 0).padStart(2, '0')}`;
+  }
+
+  function fmtHours(value) {
+    if (value === null || value === undefined || isNaN(Number(value))) return '—';
+    const hours = Number(value);
+    if (hours === 0) return '0h';
+    return `${hours.toFixed(1)}h`;
+  }
+
+  function businessHoursBetween(date, start, end) {
+    if (!date || !start || !end) return 0;
+    const businessHours = config?.businessHours || { start: 10, end: 22 };
+    const startMinutes = timeToHours(start) * 60;
+    const endMinutes = timeToHours(end) * 60;
+    if (endMinutes <= startMinutes) return 0;
+    const openMinutes = Number(businessHours.start) * 60;
+    const closeMinutes = Number(businessHours.end) * 60;
+    const overlapStart = Math.max(startMinutes, openMinutes);
+    const overlapEnd = Math.min(endMinutes, closeMinutes);
+    return Math.max(0, (overlapEnd - overlapStart) / 60);
   }
 
   function statusDotClass(resource) {
@@ -213,6 +234,7 @@
   $: selectedEditResource = resources.find((r) => String(r.resourceId) === String(form.resourceId)) || null;
   $: filteredCreateResources = sortToolsByStatus(selectableResources.filter(matchesToolFilter));
   $: filteredEditResources = sortToolsByStatus(resources.filter(matchesToolFilter));
+  $: pendingBusinessHours = businessHoursBetween(form.date, form.start, form.end);
 
   const TABS = ['calendar', 'list', 'new', 'admin'];
 
@@ -254,7 +276,12 @@
   }
 
   async function loadData() {
-    await Promise.all([loadResources(), loadAreas(), loadReservations()]);
+    await Promise.all([loadResources(), loadAreas(), loadReservations(), loadLimits()]);
+  }
+
+  async function loadLimits() {
+    const data = await api.get('/api/limits');
+    limitSummary = data.limits || null;
   }
 
   async function loadResources() {
@@ -717,6 +744,26 @@
               <input id="form-end" class="form-control" type="time" bind:value={form.end} />
             </div>
           </div>
+          {#if limitSummary}
+            <div class="card bg-light border p-3">
+              <div class="d-flex justify-content-between">
+                <span>Weekly limit</span>
+                <strong>{fmtHours(limitSummary.maxHoursPerWeek)}</strong>
+              </div>
+              <div class="d-flex justify-content-between">
+                <span>Used this week</span>
+                <strong>{fmtHours(limitSummary.usedHoursThisWeek)}</strong>
+              </div>
+              <div class="d-flex justify-content-between">
+                <span>Remaining</span>
+                <strong>{fmtHours(limitSummary.remainingHoursThisWeek)}</strong>
+              </div>
+              <div class="d-flex justify-content-between">
+                <span>This reservation</span>
+                <strong class:text-danger={limitSummary.remainingHoursThisWeek !== null && pendingBusinessHours > limitSummary.remainingHoursThisWeek}>{fmtHours(pendingBusinessHours)}</strong>
+              </div>
+            </div>
+          {/if}
           {#if admin}
             <div>
               <label class="form-label" for="form-title">Title</label>

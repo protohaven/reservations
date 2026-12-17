@@ -14,6 +14,7 @@ from .services import (
     grouped_resources,
     make_reservations,
     update_reservation,
+    user_limit_summary,
     validate_reservation_input,
 )
 
@@ -46,6 +47,15 @@ def areas():
             ]
         }
     )
+
+
+@bp.get("/limits")
+@login_required
+def limits():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "authentication required"}), 401
+    return jsonify({"limits": user_limit_summary(user)})
 
 
 @bp.get("/reservations")
