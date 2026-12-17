@@ -85,6 +85,15 @@
     return remainder ? `${hours}h ${remainder}m` : `${hours}h`;
   }
 
+  function displayResourceName(resource) {
+    const name = String(resource?.name || resource?.resourceId || '');
+    const area = String(resource?.area || '');
+    if (area && name.startsWith(`${area} - `)) {
+      return name.slice(area.length + 3);
+    }
+    return name;
+  }
+
   function timeToHours(value) {
     if (!value) return 0;
     const [h, m] = value.split(':').map(Number);
@@ -111,6 +120,15 @@
     return [resource.name, resource.area, resource.toolCode].some((value) =>
       String(value || '').toLowerCase().includes(q)
     );
+  }
+
+  function sortToolsByStatus(items) {
+    return [...items].sort((a, b) => {
+      const aUnavailable = Number(a.statusId) !== 1 ? 1 : 0;
+      const bUnavailable = Number(b.statusId) !== 1 ? 1 : 0;
+      if (aUnavailable !== bUnavailable) return aUnavailable - bUnavailable;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
   }
 
   function monthLabel() {
@@ -145,7 +163,7 @@
       .map((group) => {
         const titles = [...new Set(group.reservations.map((r) => r.title))];
         const resourceNames = [
-          ...new Set(group.reservations.map((r) => r.resource?.name || r.resourceId))
+          ...new Set(group.reservations.map((r) => displayResourceName(r.resource)))
         ];
         return {
           ...group,
@@ -193,8 +211,8 @@
   $: selectedResourceIds = (form.resourceIds || []).map(String);
   $: selectedResources = resources.filter((r) => selectedResourceIds.includes(String(r.resourceId)));
   $: selectedEditResource = resources.find((r) => String(r.resourceId) === String(form.resourceId)) || null;
-  $: filteredCreateResources = selectableResources.filter(matchesToolFilter);
-  $: filteredEditResources = resources.filter(matchesToolFilter);
+  $: filteredCreateResources = sortToolsByStatus(selectableResources.filter(matchesToolFilter));
+  $: filteredEditResources = sortToolsByStatus(resources.filter(matchesToolFilter));
 
   const TABS = ['calendar', 'list', 'new', 'admin'];
 
@@ -566,7 +584,6 @@
                   <th>When</th>
                   <th>Duration</th>
                   <th>Resource</th>
-                  <th>Area</th>
                   <th>Title</th>
                   {#if admin}<th>User</th>{/if}
                   <th></th>
@@ -577,13 +594,7 @@
                   <tr class="reservation-row" role="button" tabindex="0" on:click={() => editReservation(cluster.reservations[0])} on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}>
                     <td>{fmtDateTime(cluster.startDate)}</td>
                     <td>{fmtDuration(cluster.startDate, cluster.endDate)}</td>
-                    <td>
-                      {#if cluster.reservations.length > 1}
-                        <span class="badge rounded-pill text-bg-secondary me-1">{cluster.reservations.length} tools</span>
-                      {/if}
-                      {cluster.resourceNames.join(', ')}
-                    </td>
-                    <td>{cluster.reservations[0]?.resource?.area || ''}</td>
+                    <td>{cluster.resourceNames.join(', ')}</td>
                     <td>{cluster.title}</td>
                     {#if admin}<td>{cluster.user?.email || cluster.userId}</td>{/if}
                     <td class="text-end">
@@ -607,11 +618,11 @@
             <div>
               <div class="form-label">Tool <span class="text-danger" aria-hidden="true">*</span></div>
               <div class="border rounded p-2">
-                <input class="form-control form-control-sm mb-2" type="text" placeholder="Filter tools..." bind:value={toolFilter} />
+                <input class="form-control form-control-sm mb-2" type="text" placeholder="Filter tools..." bind:value={toolFilter} on:keyup={(e) => toolFilter = e.currentTarget.value} />
                 <div style="max-height: 240px; overflow-y: auto;">
                   {#each filteredEditResources as r}
                     {@const statusId = Number(r.statusId)}
-                    <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1}>
+                    <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1} class:red-tagged={statusId !== 1}>
                       <input class="form-check-input" type="radio" name="editResource" value={String(r.resourceId)} bind:group={form.resourceId} disabled={statusId !== 1} />
                       <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
                       <span class="flex-grow-1">{r.name}</span>
@@ -661,11 +672,11 @@
             <div>
               <label class="form-label" for="form-tool">Tools <span class="text-danger" aria-hidden="true">*</span></label>
               <div class="border rounded p-2" on:change={() => form.area = ''}>
-                <input class="form-control form-control-sm mb-2" type="text" placeholder="Filter tools..." bind:value={toolFilter} />
+                <input class="form-control form-control-sm mb-2" type="text" placeholder="Filter tools..." bind:value={toolFilter} on:keyup={(e) => toolFilter = e.currentTarget.value} />
                 <div style="max-height: 240px; overflow-y: auto;">
                   {#each filteredCreateResources as r}
                     {@const statusId = Number(r.statusId)}
-                    <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1}>
+                    <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1} class:red-tagged={statusId !== 1}>
                       <input class="form-check-input" type="checkbox" value={String(r.resourceId)} bind:group={form.resourceIds} disabled={statusId !== 1} />
                       <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
                       <span class="flex-grow-1">{r.name}</span>
@@ -772,6 +783,9 @@
 
 <style>
   .reservation-row { cursor: pointer; }
+  .red-tagged { opacity: 0.65; }
+  .red-tagged .flex-grow-1,
+  .red-tagged a { filter: grayscale(1); }
   .cal-event {
     border: 0;
     width: 100%;
