@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import logging
+import random
 import threading
 import time
 
 from flask import Flask
 
-from .adapters.airtable import sync_airtable
+from .adapters.airtable import db_mode, sync_resources
+from .booked_sync import sync_enabled as booked_sync_enabled
+from .booked_sync import sync_interval_seconds as booked_sync_interval_seconds
+from .booked_sync import sync_jitter_seconds as booked_sync_jitter_seconds
+from .booked_sync import sync_reservations as sync_booked_reservations
 from .config import as_bool, get_config
 from .notifications import send_reminders
 
@@ -16,23 +21,35 @@ log = logging.getLogger(__name__)
 
 
 def refresh_resources() -> list[str]:
-    """Load Airtable tools/areas into the in-memory resource cache."""
-    if not as_bool(get_config("airtable/enabled"), default=False) or not get_config(
-        "airtable/token"
-    ):
-        return []
-    return sync_airtable()
+    """Load tools/areas from NocoDB or Airtable into the resource cache."""
+    mode = db_mode()
+    if mode == "airtable":
+        if not as_bool(get_config("airtable/enabled"), default=False) or not get_config(
+            "airtable/token"
+        ):
+            return []
+    elif mode == "nocodb":
+        if not get_config("nocodb/requests/url") or not get_config(
+            "nocodb/requests/token"
+        ):
+            return []
+    else:
+        raise RuntimeError(f"Unsupported resource database mode: {mode}")
+    return sync_resources()
 
 
 def start_scheduler(app: Flask, interval_seconds: int = 60) -> None:
     if app.config.get("SCHEDULER_STARTED"):
         return
     app.config["SCHEDULER_STARTED"] = True
-    resource_refresh_seconds = int(get_config("airtable/refresh_seconds", 300))
+    resource_refresh_seconds = int(get_config("general/resource_refresh_seconds", 300))
     last_resource_refresh = 0.0
+    booked_interval = booked_sync_interval_seconds()
+    booked_jitter = booked_sync_jitter_seconds()
+    next_booked_sync = time.monotonic() + random.uniform(0, booked_jitter)
 
     def loop() -> None:
-        nonlocal last_resource_refresh
+        nonlocal last_resource_refresh, next_booked_sync
         while True:
             try:
                 sent = send_reminders()
@@ -42,16 +59,38 @@ def start_scheduler(app: Flask, interval_seconds: int = 60) -> None:
                 log.exception("Reservation reminder sweep failed")
             try:
                 now = time.monotonic()
+                if booked_sync_enabled() and now >= next_booked_sync:
+                    result = sync_booked_reservations()
+                    log.info(
+                        "Booked reservation sync: fetched=%d upserted=%d deleted=%d",
+                        result.get("fetched", 0),
+                        result.get("upserted", 0),
+                        result.get("deleted", 0),
+                    )
+                    next_booked_sync = (
+                        time.monotonic()
+                        + booked_interval
+                        + random.uniform(0, booked_jitter)
+                    )
+            except Exception:  # pragma: no cover - defensive background loop
+                log.exception("Booked reservation sync failed")
+                next_booked_sync = (
+                    time.monotonic()
+                    + booked_interval
+                    + random.uniform(0, booked_jitter)
+                )
+            try:
+                now = time.monotonic()
                 if now - last_resource_refresh >= resource_refresh_seconds:
                     changes = refresh_resources()
                     if changes:
                         log.info(
-                            "Airtable resource cache refreshed (%d changes)",
+                            "Resource cache refreshed (%d changes)",
                             len(changes),
                         )
                     last_resource_refresh = now
             except Exception:  # pragma: no cover - defensive background loop
-                log.exception("Airtable resource cache refresh failed")
+                log.exception("Resource cache refresh failed")
             time.sleep(interval_seconds)
 
     thread = threading.Thread(target=loop, name="reservation-scheduler", daemon=True)

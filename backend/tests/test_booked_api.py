@@ -118,6 +118,139 @@ def test_groups_derived_from_resources(client):
     assert "Members" in group_names
 
 
+def test_area_reservation_excludes_unavailable_tools(client):
+    _login_admin(client)
+    r1 = _create_resource(client, "Metal - Welder", "WELD1", "Metal")
+    r2 = _create_resource(client, "Metal - Red Tool", "RED1", "Metal")
+    # Mark the second resource red/unavailable.
+    client.post(
+        f"/Resources/{r2['resourceId']}",
+        json={"name": "Metal - Red Tool", "statusId": 2},
+    )
+    resp = client.post(
+        "/api/reservations",
+        json={
+            "area": "Metal",
+            "startDateTime": "2026-02-01T10:00:00",
+            "endDateTime": "2026-02-01T11:00:00",
+        },
+    )
+    assert resp.status_code == 200
+    created = resp.get_json()["reservations"]
+    assert {r["resourceId"] for r in created} == {r1["resourceId"]}
+
+
+def test_non_admin_reservation_title_defaults_to_name(client):
+    client.post(
+        "/auth/dev-login",
+        json={"email": "member@example.org", "name": "Member User", "roles": "Member"},
+    )
+    resource = _create_resource(client)
+    resp = client.post(
+        "/api/reservations",
+        json={
+            "resourceId": resource["resourceId"],
+            "startDateTime": "2026-02-01T10:00:00",
+            "endDateTime": "2026-02-01T11:00:00",
+            "title": "Should be ignored",
+            "description": "Also ignored",
+        },
+    )
+    assert resp.status_code == 200
+    created = resp.get_json()["reservations"][0]
+    assert created["title"] == "Member User"
+    assert created["description"] == ""
+
+
+def test_limits_endpoint_returns_weekly_hour_summary(client):
+    client.post(
+        "/auth/dev-login",
+        json={"email": "member@example.org", "name": "Member User", "roles": "Member"},
+    )
+    resp = client.get("/api/limits")
+    assert resp.status_code == 200
+    limits = resp.get_json()["limits"]
+    assert limits["maxHoursPerWeek"] == 40.0
+    assert limits["remainingHoursThisWeek"] is not None
+    assert limits["usedHoursThisWeek"] >= 0
+
+
+def test_owner_can_edit_own_reservation(client):
+    client.post(
+        "/auth/dev-login",
+        json={"email": "owner@example.org", "name": "Owner User", "roles": "Member"},
+    )
+    resource = _create_resource(client)
+    resp = client.post(
+        "/api/reservations",
+        json={
+            "resourceId": resource["resourceId"],
+            "startDateTime": "2026-02-01T10:00:00",
+            "endDateTime": "2026-02-01T11:00:00",
+        },
+    )
+    ref = resp.get_json()["reservations"][0]["referenceNumber"]
+    resp = client.patch(
+        f"/api/reservations/{ref}",
+        json={
+            "resourceId": resource["resourceId"],
+            "startDateTime": "2026-02-01T11:00:00",
+            "endDateTime": "2026-02-01T12:00:00",
+        },
+    )
+    assert resp.status_code == 200
+    assert "T11:00:00" in resp.get_json()["reservation"]["startDate"]
+
+
+def test_non_owner_cannot_edit_reservation(client):
+    client.post(
+        "/auth/dev-login",
+        json={"email": "owner@example.org", "name": "Owner User", "roles": "Member"},
+    )
+    resource = _create_resource(client)
+    ref = client.post(
+        "/api/reservations",
+        json={
+            "resourceId": resource["resourceId"],
+            "startDateTime": "2026-02-01T10:00:00",
+            "endDateTime": "2026-02-01T11:00:00",
+        },
+    ).get_json()["reservations"][0]["referenceNumber"]
+
+    client.post("/auth/logout")
+    client.post(
+        "/auth/dev-login",
+        json={"email": "other@example.org", "name": "Other User", "roles": "Member"},
+    )
+    resp = client.patch(
+        f"/api/reservations/{ref}",
+        json={
+            "resourceId": resource["resourceId"],
+            "startDateTime": "2026-02-01T12:00:00",
+            "endDateTime": "2026-02-01T13:00:00",
+        },
+    )
+    assert resp.status_code == 403
+
+
+def test_off_hours_reservation_does_not_count_against_duration_limit(client):
+    client.post(
+        "/auth/dev-login",
+        json={"email": "night@example.org", "name": "Night User", "roles": "Member"},
+    )
+    resource = _create_resource(client)
+    resp = client.post(
+        "/api/reservations",
+        json={
+            "resourceId": resource["resourceId"],
+            "startDateTime": "2026-02-01T22:00:00",
+            "endDateTime": "2026-02-02T02:00:00",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.get_json()["reservations"][0]["resourceId"] == resource["resourceId"]
+
+
 def test_area_reservation_expands(client):
     _login_admin(client)
     r1 = _create_resource(client, "Metal - Welder", "WELD1", "Metal")

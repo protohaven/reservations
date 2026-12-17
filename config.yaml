@@ -1,5 +1,7 @@
 general:
   log_level: ${LOG_LEVEL:-INFO}
+  db_mode: ${DB_MODE:-nocodb}
+  resource_refresh_seconds: ${RESOURCE_REFRESH_SECONDS:-300}
 
 app:
   name: ${APP_NAME:-Protohaven Reservations}
@@ -43,8 +45,19 @@ booked:
     area: ${BOOKED_ATTR_AREA:-2}
     tool_code: ${BOOKED_ATTR_TOOL_CODE:-3}
     clearance_code: ${BOOKED_ATTR_CLEARANCE_CODE:-4}
+  sync:
+    # Poll a legacy Booked Scheduler API and mirror reservations locally.
+    enabled: ${BOOKED_SYNC_ENABLED:-false}
+    base_url: ${BOOKED_SYNC_BASE_URL:-}
+    interval_seconds: ${BOOKED_SYNC_INTERVAL_SECONDS:-1800}
+    jitter_seconds: ${BOOKED_SYNC_JITTER_SECONDS:-120}
+    lookback_days: ${BOOKED_SYNC_LOOKBACK_DAYS:-30}
+    lookahead_days: ${BOOKED_SYNC_LOOKAHEAD_DAYS:-180}
 
 reservations:
+  business_hours:
+    start: ${BUSINESS_HOURS_START:-10}
+    end: ${BUSINESS_HOURS_END:-22}
   limits:
     default:
       max_active: ${RESERVATION_MAX_ACTIVE:-4}
@@ -73,9 +86,18 @@ email:
     include_admins: ${CANCELLATION_INCLUDE_ADMINS:-true}
     admin_emails: ${CANCELLATION_ADMIN_EMAILS:-}
 
+nocodb:
+  requests:
+    url: ${NOCODB_URL:-http://localhost:9090}
+    token: ${NOCODB_TOKEN:-}
+  data:
+    tools_and_equipment:
+      base_id: ${NOCODB_TOOLS_AND_EQUIPMENT_BASE_ID:-pnooicpn486i8zt}
+      areas: ${NOCODB_AREAS_TABLE:-mkb05bg2fnjp5af}
+      tools: ${NOCODB_TOOLS_TABLE:-m70mnnu12pnc5fx}
+
 airtable:
   enabled: ${AIRTABLE_ENABLED:-false}
-  refresh_seconds: ${AIRTABLE_REFRESH_SECONDS:-300}
   token: ${AIRTABLE_TOKEN:-}
   base_id: ${AIRTABLE_BASE_ID:-}
   tables:
@@ -93,4 +115,5 @@ airtable:
       status: ${AIRTABLE_TOOL_STATUS_FIELD:-Current Status}
       reservable: ${AIRTABLE_TOOL_RESERVABLE_FIELD:-Reservable}
       image: ${AIRTABLE_TOOL_IMAGE_FIELD:-Image}
+      history: ${AIRTABLE_TOOL_HISTORY_FIELD:-History}
       booked_resource_id: ${AIRTABLE_TOOL_BOOKED_RESOURCE_ID_FIELD:-BookedResourceId}

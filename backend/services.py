@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Any
 
 from .config import get_config
-from .db import TZ, create_reservation, delete_reservation, list_reservations, parse_dt
+from .db import (
+    TZ,
+    create_reservation,
+    delete_reservation,
+    get_reservation_by_ref,
+    list_reservations,
+    parse_dt,
+)
+from .db import update_reservation as db_update_reservation
 from .resource_cache import cache as resource_cache
 
 UTC = timezone.utc
@@ -14,6 +22,105 @@ UTC = timezone.utc
 
 class LimitError(RuntimeError):
     pass
+
+
+def _business_hours() -> tuple[int, int]:
+    return (
+        int(get_config("reservations/business_hours/start", 10)),
+        int(get_config("reservations/business_hours/end", 22)),
+    )
+
+
+def business_minutes(start: datetime, end: datetime) -> int:
+    """Return the portion of ``start``/``end`` inside business hours.
+
+    Business hours are interpreted in the reservation-local timezone (``TZ``)
+    and default to 10:00-22:00.
+    """
+    if end <= start:
+        return 0
+    open_hour, close_hour = _business_hours()
+    if open_hour >= close_hour:
+        return 0
+    start_local = start.astimezone(TZ)
+    end_local = end.astimezone(TZ)
+    total_minutes = 0
+    day = start_local.date()
+    while day <= end_local.date():
+        open_dt = datetime.combine(day, time(open_hour), tzinfo=TZ)
+        close_dt = datetime.combine(day, time(close_hour), tzinfo=TZ)
+        overlap_start = max(start_local, open_dt)
+        overlap_end = min(end_local, close_dt)
+        if overlap_end > overlap_start:
+            total_minutes += int((overlap_end - overlap_start).total_seconds() // 60)
+        day += timedelta(days=1)
+    return total_minutes
+
+
+def _reservation_business_minutes(row: dict[str, Any]) -> int:
+    start = parse_dt(row.get("startDate"))
+    end = parse_dt(row.get("endDate"))
+    if not start or not end:
+        return 0
+    return business_minutes(start, end)
+
+
+def _has_business_time_between(
+    row: dict[str, Any], window_start: datetime, window_end: datetime
+) -> bool:
+    start = parse_dt(row.get("startDate"))
+    end = parse_dt(row.get("endDate"))
+    if not start or not end:
+        return False
+    overlap_start = max(start, window_start)
+    overlap_end = min(end, window_end)
+    return (
+        overlap_start < overlap_end and business_minutes(overlap_start, overlap_end) > 0
+    )
+
+
+def user_limit_summary(user: dict[str, Any]) -> dict[str, Any]:
+    """Return weekly business-hour usage and remaining allowance for ``user``."""
+    limits = _limits_for(user)
+    max_week = limits.get("max_per_week")
+    max_duration = limits.get("max_duration_hours")
+    max_hours_per_week = None
+    if max_week not in (None, 0) and max_duration not in (None, 0):
+        max_hours_per_week = float(max_week) * float(max_duration)
+
+    now_local = datetime.now(TZ)
+    week_start = (now_local - timedelta(days=now_local.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    week_end = week_start + timedelta(days=7)
+
+    used_minutes = 0
+    for row in list_reservations(user_id=str(user.get("id") or user.get("sub"))):
+        start = parse_dt(row.get("startDate"))
+        end = parse_dt(row.get("endDate"))
+        if not start or not end:
+            continue
+        overlap_start = max(start, week_start)
+        overlap_end = min(end, week_end)
+        if overlap_start < overlap_end:
+            used_minutes += business_minutes(overlap_start, overlap_end)
+
+    used_hours = used_minutes / 60.0
+    remaining = None
+    if max_hours_per_week is not None:
+        remaining = max(0.0, max_hours_per_week - used_hours)
+    return {
+        "maxDurationHours": float(max_duration) if max_duration is not None else None,
+        "maxActive": (
+            int(max_active) if (max_active := limits.get("max_active")) else None
+        ),
+        "maxPerWeek": int(max_week) if max_week is not None else None,
+        "maxHoursPerWeek": max_hours_per_week,
+        "usedHoursThisWeek": round(used_hours, 2),
+        "remainingHoursThisWeek": (
+            round(remaining, 2) if remaining is not None else None
+        ),
+    }
 
 
 def _limits_for(user: dict[str, Any]) -> dict[str, Any]:
@@ -30,14 +137,12 @@ def _limits_for(user: dict[str, Any]) -> dict[str, Any]:
 
 
 def _enforce_user_limits(
-    user: dict[str, Any], start: datetime, duration_hours: float
+    user: dict[str, Any],
+    start: datetime,
+    end: datetime,
+    exclude_reference: str | None = None,
 ) -> None:
     limits = _limits_for(user)
-    max_duration = limits.get("max_duration_hours")
-    if max_duration not in (None, 0) and duration_hours > float(max_duration):
-        raise LimitError(
-            f"Reservation exceeds the maximum duration of {max_duration} hours"
-        )
     lead_days = limits.get("lead_time_days")
     if lead_days not in (None, 0):
         now = datetime.now(UTC)
@@ -46,19 +151,30 @@ def _enforce_user_limits(
                 f"Reservations may only be made up to {lead_days} days in advance"
             )
 
-    now = datetime.now(UTC)
-    existing = list_reservations(user_id=str(user.get("id") or user.get("sub")))
+    business_duration_hours = business_minutes(start, end) / 60.0
+    max_duration = limits.get("max_duration_hours")
+    existing = [
+        r
+        for r in list_reservations(user_id=str(user.get("id") or user.get("sub")))
+        if str(r.get("referenceNumber")) != str(exclude_reference or "")
+    ]
+
     max_active = limits.get("max_active")
     if max_active not in (None, 0):
+        now = datetime.now(UTC)
         active = [
             r
             for r in existing
-            if parse_dt(r["endDate"]) and parse_dt(r["endDate"]) > now
+            if parse_dt(r["endDate"])
+            and parse_dt(r["endDate"]) > now
+            and _reservation_business_minutes(r) > 0
         ]
         if len(active) >= int(max_active):
             raise LimitError(
-                f"You already have {len(active)} upcoming reservation(s); limit is {max_active}"
+                f"You already have {len(active)} upcoming business-hours reservation(s); "
+                f"limit is {max_active}"
             )
+
     max_week = limits.get("max_per_week")
     if max_week not in (None, 0):
         local_start = start.astimezone(TZ)
@@ -67,15 +183,19 @@ def _enforce_user_limits(
         )
         week_end = week_start + timedelta(days=7)
         this_week = [
-            r
-            for r in existing
-            if parse_dt(r["startDate"])
-            and week_start <= parse_dt(r["startDate"]).astimezone(TZ) < week_end
+            r for r in existing if _has_business_time_between(r, week_start, week_end)
         ]
         if len(this_week) >= int(max_week):
             raise LimitError(
-                f"You already have {len(this_week)} reservation(s) this week; limit is {max_week}"
+                f"You already have {len(this_week)} business-hours reservation(s) this week; "
+                f"limit is {max_week}"
             )
+
+    # Compare the max duration only against business-hours time.
+    if max_duration not in (None, 0) and business_duration_hours > float(max_duration):
+        raise LimitError(
+            f"Reservation exceeds the maximum business-hours duration of {max_duration} hours"
+        )
 
 
 def can_bypass_limits(user: dict[str, Any]) -> bool:
@@ -111,6 +231,7 @@ def validate_reservation_input(
             r
             for r in resource_cache.list_resources()
             if (r.get("area") or "").lower() == area_clean.lower()
+            and int(r.get("statusId", 1)) == 1
         ]
         if not resources:
             raise ValueError(f"No reservable resources found in area '{area}'")
@@ -135,6 +256,7 @@ def make_reservations(
     resources: list[dict[str, Any]],
     start: datetime,
     end: datetime,
+    *,
     title: str,
     description: str | None,
     bypass_limits: bool | None = None,
@@ -142,15 +264,74 @@ def make_reservations(
     if bypass_limits is None:
         bypass_limits = can_bypass_limits(user)
     if not bypass_limits:
-        _enforce_user_limits(user, start, (end - start).total_seconds() / 3600.0)
+        _enforce_user_limits(user, start, end)
     out = []
     for resource in resources:
         out.append(
             create_reservation(
-                user, resource, start, end, title=title, description=description
+                user,
+                resource,
+                start,
+                end,
+                title=title,
+                description=description,
             )
         )
     return out
+
+
+def update_reservation(
+    reference_number: str,
+    actor: dict[str, Any],
+    data: dict[str, Any],
+) -> dict[str, Any]:
+    """Update one existing reservation, enforcing ownership and limits."""
+    existing = get_reservation_by_ref(reference_number)
+    if not existing:
+        raise ValueError("Reservation not found")
+    actor_id = str(actor.get("id") or actor.get("sub") or "")
+    if not actor.get("isAdmin") and actor_id != str(existing["userId"]):
+        raise PermissionError("You can only edit your own reservations")
+
+    resources, start, end = validate_reservation_input(data)
+    if len(resources) != 1:
+        raise ValueError("Editing requires exactly one resourceId")
+
+    owner = {
+        "id": existing["userId"],
+        "sub": existing["userId"],
+        "email": existing["userEmail"],
+        "name": existing["userName"],
+        "roles": existing["userRoles"],
+        "isAdmin": False,
+    }
+    if not actor.get("isAdmin"):
+        _enforce_user_limits(
+            owner, start, end, exclude_reference=existing["referenceNumber"]
+        )
+
+    if actor.get("isAdmin"):
+        title = str(data.get("title") or existing["title"] or "Reservation")
+        description = str(
+            data.get("description")
+            if data.get("description") is not None
+            else existing["description"] or ""
+        )
+    else:
+        title = str(existing["userName"] or existing["userEmail"] or "Reservation")
+        description = str(existing["description"] or "")
+
+    updated = db_update_reservation(
+        reference_number,
+        resources[0],
+        start,
+        end,
+        title=title,
+        description=description,
+    )
+    if not updated:
+        raise ValueError("Reservation not found")
+    return updated
 
 
 def cancel_reservation(reference_number: str, actor: dict[str, Any]) -> dict[str, Any]:

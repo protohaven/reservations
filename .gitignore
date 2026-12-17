@@ -8,3 +8,7 @@ venv/
 *.db
 data/
 .env.secret
+frontend/build/
+frontend/.svelte-kit/
+frontend/cypress/screenshots/
+frontend/cypress/videos/

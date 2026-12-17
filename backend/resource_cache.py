@@ -78,6 +78,7 @@ class ResourceCache:
             "id": resource_id,
             "name": str(data.get("name") or "Unnamed resource"),
             "statusId": int(data.get("statusId", 1)),
+            "status": str(data.get("status") or ""),
             "scheduleId": int(
                 data.get("scheduleId", get_config("booked/schedule_id", 1))
             ),
@@ -86,6 +87,7 @@ class ResourceCache:
             "description": data.get("description"),
             "color": data.get("color"),
             "imageUrl": str(data.get("imageUrl") or ""),
+            "historyUrl": str(data.get("historyUrl") or ""),
             "allowMultiday": bool(data.get("allowMultiday", False)),
             "requiresApproval": bool(data.get("requiresApproval", False)),
             "maxConcurrentReservations": int(data.get("maxConcurrentReservations", 1)),

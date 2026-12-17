@@ -118,7 +118,8 @@ CREATE TABLE IF NOT EXISTS reservations (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     reminder_sent INTEGER NOT NULL DEFAULT 0,
-    cancellation_notified INTEGER NOT NULL DEFAULT 0
+    cancellation_notified INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'local'
 );
 
 CREATE INDEX IF NOT EXISTS idx_reservations_start ON reservations(start_time);
@@ -131,6 +132,14 @@ CREATE INDEX IF NOT EXISTS idx_reservations_user ON reservations(user_id);
 def init_db() -> None:
     with db() as conn:
         conn.executescript(SCHEMA)
+        columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(reservations)").fetchall()
+        }
+        if "source" not in columns:
+            conn.execute(
+                "ALTER TABLE reservations ADD COLUMN source TEXT NOT NULL DEFAULT 'local'"
+            )
 
 
 def _snapshot_resource(row: sqlite3.Row) -> dict[str, Any]:
@@ -145,12 +154,14 @@ def _snapshot_resource(row: sqlite3.Row) -> dict[str, Any]:
         "id": row["resource_id"],
         "name": row["resource_name"],
         "statusId": 1,
+        "status": "green",
         "scheduleId": get_config("booked/schedule_id", 1),
         "typeId": str(get_config("booked/tool_type_id", 1)),
         "location": None,
         "description": None,
         "color": row["resource_color"],
         "imageUrl": "",
+        "historyUrl": "",
         "allowMultiday": False,
         "requiresApproval": False,
         "maxConcurrentReservations": 1,
@@ -216,6 +227,7 @@ def _reservation_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "reminderSent": bool(row["reminder_sent"]),
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
+        "source": row["source"] if "source" in row.keys() else "local",
     }
 
 
@@ -271,13 +283,26 @@ def _next_reference(conn: sqlite3.Connection) -> str:
 
 
 def _overlaps(
-    conn: sqlite3.Connection, resource_id: int, start: datetime, end: datetime
+    conn: sqlite3.Connection,
+    resource_id: int,
+    start: datetime,
+    end: datetime,
+    exclude_reservation_id: Optional[int] = None,
 ) -> bool:
-    row = conn.execute(
+    query = (
         "SELECT 1 FROM reservations WHERE resource_id = ? AND "
-        "start_time < ? AND end_time > ? LIMIT 1",
-        (resource_id, to_utc(end).isoformat(), to_utc(start).isoformat()),
-    ).fetchone()
+        "start_time < ? AND end_time > ?"
+    )
+    params: list[Any] = [
+        resource_id,
+        to_utc(end).isoformat(),
+        to_utc(start).isoformat(),
+    ]
+    if exclude_reservation_id is not None:
+        query += " AND id != ?"
+        params.append(exclude_reservation_id)
+    query += " LIMIT 1"
+    row = conn.execute(query, params).fetchone()
     return row is not None
 
 
@@ -286,6 +311,7 @@ def create_reservation(
     resource: dict[str, Any],
     start: datetime,
     end: datetime,
+    *,
     title: str,
     description: Optional[str] = None,
 ) -> dict[str, Any]:
@@ -329,6 +355,141 @@ def create_reservation(
         )
         reservation_id = int(cur.lastrowid)
     return get_reservation_by_id(reservation_id)  # type: ignore[return-value]
+
+
+def update_reservation(
+    reference_number: str,
+    resource: dict[str, Any],
+    start: datetime,
+    end: datetime,
+    *,
+    title: str,
+    description: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Update an existing reservation's resource and/or time."""
+    existing = get_reservation_by_ref(reference_number)
+    if not existing:
+        return None
+    if end <= start:
+        raise ValueError("endDateTime must be after startDateTime")
+    resource_id = int(resource["resourceId"])
+    with db() as conn:
+        row = conn.execute(
+            "SELECT id FROM reservations WHERE reference_number = ?",
+            (reference_number,),
+        ).fetchone()
+        if not row:
+            return None
+        if _overlaps(
+            conn,
+            resource_id,
+            start,
+            end,
+            exclude_reservation_id=int(row["id"]),
+        ):
+            raise ValueError(
+                f"Resource {resource_id} already has a reservation in that time range"
+            )
+        conn.execute(
+            "UPDATE reservations SET resource_id = ?, resource_name = ?, "
+            "resource_area = ?, resource_tool_code = ?, resource_color = ?, "
+            "resource_custom_attributes = ?, title = ?, description = ?, "
+            "start_time = ?, end_time = ?, updated_at = ? "
+            "WHERE reference_number = ?",
+            (
+                resource_id,
+                str(resource.get("name") or ""),
+                str(resource.get("area") or ""),
+                str(resource.get("toolCode") or ""),
+                resource.get("color"),
+                json.dumps(resource.get("customAttributes") or []),
+                title or "Reservation",
+                description or "",
+                to_utc(start).isoformat(),
+                to_utc(end).isoformat(),
+                now_iso(),
+                reference_number,
+            ),
+        )
+    return get_reservation_by_ref(reference_number)
+
+
+def upsert_booked_reservation(record: dict[str, Any]) -> dict[str, Any]:
+    """Insert or update a reservation imported from an external Booked API."""
+    reference_number = str(record["referenceNumber"])
+    start = parse_dt(record["startDateTime"])
+    end = parse_dt(record["endDateTime"])
+    if not start or not end:
+        raise ValueError("Booked reservation is missing start/end time")
+    if end <= start:
+        raise ValueError("Booked reservation end must be after start")
+    ts = now_iso()
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO reservations(reference_number, user_id, user_email, "
+            "user_name, user_roles, resource_id, resource_name, resource_area, "
+            "resource_tool_code, resource_color, resource_custom_attributes, "
+            "title, description, start_time, end_time, created_at, updated_at, "
+            "reminder_sent, cancellation_notified, source) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,'booked') "
+            "ON CONFLICT(reference_number) DO UPDATE SET "
+            "user_id=excluded.user_id, user_email=excluded.user_email, "
+            "user_name=excluded.user_name, user_roles=excluded.user_roles, "
+            "resource_id=excluded.resource_id, resource_name=excluded.resource_name, "
+            "resource_area=excluded.resource_area, "
+            "resource_tool_code=excluded.resource_tool_code, "
+            "resource_color=excluded.resource_color, "
+            "resource_custom_attributes=excluded.resource_custom_attributes, "
+            "title=excluded.title, description=excluded.description, "
+            "start_time=excluded.start_time, end_time=excluded.end_time, "
+            "updated_at=excluded.updated_at, source='booked'",
+            (
+                reference_number,
+                str(record.get("userId") or ""),
+                str(record.get("userEmail") or ""),
+                str(record.get("userName") or ""),
+                json.dumps(list(record.get("userRoles") or [])),
+                int(record.get("resourceId") or 0),
+                str(record.get("resourceName") or ""),
+                str(record.get("resourceArea") or ""),
+                str(record.get("resourceToolCode") or ""),
+                record.get("resourceColor"),
+                json.dumps(record.get("resourceCustomAttributes") or []),
+                str(record.get("title") or "Reservation"),
+                str(record.get("description") or ""),
+                to_utc(start).isoformat(),
+                to_utc(end).isoformat(),
+                ts,
+                ts,
+            ),
+        )
+    return get_reservation_by_ref(reference_number)  # type: ignore[return-value]
+
+
+def delete_stale_booked_reservations(
+    start: datetime, end: datetime, keep_references: set[str]
+) -> int:
+    """Delete imported Booked reservations in a window that are no longer present."""
+    start_utc = to_utc(start).isoformat()
+    end_utc = to_utc(end).isoformat()
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT reference_number FROM reservations "
+            "WHERE source = 'booked' AND start_time >= ? AND start_time <= ?",
+            (start_utc, end_utc),
+        ).fetchall()
+        stale = [
+            row["reference_number"]
+            for row in rows
+            if str(row["reference_number"]) not in keep_references
+        ]
+        if stale:
+            placeholders = ",".join("?" for _ in stale)
+            conn.execute(
+                f"DELETE FROM reservations WHERE reference_number IN ({placeholders})",
+                stale,
+            )
+    return len(stale)
 
 
 def delete_reservation(reference_number: str) -> Optional[dict[str, Any]]:

@@ -1,4 +1,5 @@
 FROM node:20-bookworm-slim AS frontend
+ENV CYPRESS_INSTALL_BINARY=0
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm install
@@ -11,7 +12,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend ./backend
-COPY --from=frontend /app/frontend/dist ./backend/static
+COPY --from=frontend /app/frontend/build ./backend/static
 COPY config.yaml ./
 COPY .env.default ./
 RUN mkdir -p /data

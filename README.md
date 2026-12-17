@@ -3,20 +3,30 @@
 Self-hosted scheduling for Protohaven tools and areas, with a Booked
 Scheduler-compatible API for `api.protohaven.org`.
 
-- Flask + Svelte + SQLite
+- Flask + SvelteKit + SQLite
 - OIDC sign-in via `~/protohaven_api/oidc_service`
 - Booked-compatible `/Resources`, `/Reservations`, and `/Groups` endpoints
 - Tool and area reservations, per-user limits, email reminders/cancellations
-- Airtable-backed in-memory resource cache (refreshed automatically)
+- NocoDB/Airtable-backed in-memory resource cache (refreshed automatically)
 
 ## Run with Docker
+
+Start the shared Protohaven NocoDB stack first:
+
+```bash
+cd ~/protohaven_api
+docker compose up -d nocodb_frontend nocodb_db
+```
+
+Then run this project:
 
 ```bash
 docker compose up --build
 ```
 
-Open `http://localhost:8000`. `AUTH_DEV_MODE=true` is the default, which shows
-the development sign-in form.
+The reservations service joins the external `protohaven_api_default` network and
+reaches NocoDB at `http://nocodb_frontend:8080`. Open `http://localhost:8000`.
+`AUTH_DEV_MODE=true` is the default, which shows the development sign-in form.
 
 ## Local development
 
@@ -24,7 +34,7 @@ the development sign-in form.
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cd frontend && npm install && npm run build && cd ..
-cp -r frontend/dist/* backend/static/
+cp -r frontend/build/* backend/static/
 SQLITE_PATH=reservations.db AUTH_DEV_MODE=true .venv/bin/python -m backend
 ```
 
@@ -37,7 +47,7 @@ Key sections:
 
 - `auth/*` — dev mode, OIDC roles, admin access
 - `oidc/*` — OIDC client settings matching `protohaven_api/oidc_service`
-- `booked/*` — Booked API credentials and custom attribute IDs
+- `booked/*` — Booked API credentials, custom attribute IDs, and optional Booked reservation polling
 - `reservations/limits/*` — per-user limits
 - `email/*` — reminder/cancellation delivery (`console` or `smtp`)
 - `airtable/*` — Airtable base/token/table/field mapping and refresh interval
@@ -65,8 +75,27 @@ Groups are derived from cached resource areas; users are session-local. Point
 at this service, and keep the custom attribute IDs (`area`, `tool_code`,
 `clearance_code`) aligned.
 
-The Svelte frontend uses session-authenticated `/api/*` routes for auth,
+The SvelteKit frontend uses session-authenticated `/api/*` routes for auth,
 resources, areas, and reservations.
+
+## Booked reservation sync
+
+To mirror reservations from a legacy Booked Scheduler instance, configure:
+
+```yaml
+booked:
+  sync:
+    enabled: true
+    base_url: https://reserve.protohaven.org/Web/Services/
+    interval_seconds: 1800
+    jitter_seconds: 120
+```
+
+When enabled, the background scheduler polls `Reservations/` from that Booked
+API at startup and roughly every 30 minutes with a small random offset. Imported
+reservations are stamped with `source=booked`, upserted by reference number, and
+stale imported rows in the sync window are removed. Local reservations are never
+modified by the sync.
 
 ## Airtable resources
 
@@ -81,4 +110,9 @@ snapshot, so later cache refreshes do not change past reservations.
 .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/pre-commit run --all-files
 .venv/bin/pytest -q backend/tests
+cd frontend && npm run test:component && cd ..
 ```
+
+Cypress component tests can also be run interactively with
+`cd frontend && npm run test:component:open`. On a headless machine, use
+`xvfb-run -a npm run test:component`.
