@@ -12,6 +12,8 @@
   let warning = '';
   let submitting = false;
   let editingRef = '';
+  let toolFilter = '';
+  let editOrigin = 'calendar';
 
   let resources = [];
   let areas = [];
@@ -103,6 +105,14 @@
     return 'dot-secondary';
   }
 
+  function matchesToolFilter(resource) {
+    const q = toolFilter.trim().toLowerCase();
+    if (!q) return true;
+    return [resource.name, resource.area, resource.toolCode].some((value) =>
+      String(value || '').toLowerCase().includes(q)
+    );
+  }
+
   function monthLabel() {
     return new Date(viewYear, viewMonth, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
   }
@@ -183,6 +193,8 @@
   $: selectedResourceIds = (form.resourceIds || []).map(String);
   $: selectedResources = resources.filter((r) => selectedResourceIds.includes(String(r.resourceId)));
   $: selectedEditResource = resources.find((r) => String(r.resourceId) === String(form.resourceId)) || null;
+  $: filteredCreateResources = selectableResources.filter(matchesToolFilter);
+  $: filteredEditResources = resources.filter(matchesToolFilter);
 
   const TABS = ['calendar', 'list', 'new', 'admin'];
 
@@ -339,6 +351,7 @@
         : `Reservation created (${data.reservations.length} resource(s))`;
       editingRef = '';
       form = defaultForm();
+      toolFilter = '';
       await loadReservations();
     } catch (e) {
       error = e.message;
@@ -365,8 +378,19 @@
     }
   }
 
+  function cancelEdit() {
+    editingRef = '';
+    form = defaultForm();
+    toolFilter = '';
+    error = '';
+    message = '';
+    warning = '';
+    setTab(editOrigin || 'calendar');
+  }
+
   function editReservation(reservation) {
     editingRef = reservation.referenceNumber;
+    editOrigin = tab;
     form = {
       area: '',
       resourceId: String(reservation.resourceId || ''),
@@ -380,6 +404,7 @@
     error = '';
     message = '';
     warning = '';
+    toolFilter = '';
     setTab('new');
     window.scrollTo(0, 0);
   }
@@ -581,18 +606,21 @@
           {#if editingRef}
             <div>
               <div class="form-label">Tool <span class="text-danger" aria-hidden="true">*</span></div>
-              <div class="border rounded p-2" style="max-height: 240px; overflow-y: auto;">
-                {#each resources as r}
-                  {@const statusId = Number(r.statusId)}
-                  <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1}>
-                    <input class="form-check-input" type="radio" name="editResource" value={String(r.resourceId)} bind:group={form.resourceId} disabled={statusId !== 1} />
-                    <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
-                    <span class="flex-grow-1">{r.name}</span>
-                    {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && r.historyUrl}
-                      <a href={r.historyUrl} target="_blank" rel="noreferrer" class="small">history</a>
-                    {/if}
-                  </label>
-                {/each}
+              <div class="border rounded p-2">
+                <input class="form-control form-control-sm mb-2" type="text" placeholder="Filter tools..." bind:value={toolFilter} />
+                <div style="max-height: 240px; overflow-y: auto;">
+                  {#each filteredEditResources as r}
+                    {@const statusId = Number(r.statusId)}
+                    <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1}>
+                      <input class="form-check-input" type="radio" name="editResource" value={String(r.resourceId)} bind:group={form.resourceId} disabled={statusId !== 1} />
+                      <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
+                      <span class="flex-grow-1">{r.name}</span>
+                      {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && r.historyUrl}
+                        <a href={r.historyUrl} target="_blank" rel="noreferrer" class="small">maint. history</a>
+                      {/if}
+                    </label>
+                  {/each}
+                </div>
               </div>
               {#if selectedEditResource?.imageUrl}
                 <div class="d-flex align-items-center gap-3 p-2 mt-2 border rounded bg-light">
@@ -607,7 +635,7 @@
           {:else}
             <div>
               <label class="form-label" for="form-area">Area <span class="text-danger" aria-hidden="true">*</span></label>
-              <select id="form-area" class="form-select" bind:value={form.area} on:change={() => form.resourceIds = []}>
+              <select id="form-area" class="form-select" bind:value={form.area} on:change={() => { form.resourceIds = []; toolFilter = ''; }}>
                 <option value="">Select area...</option>
                 {#each areas as a}
                   <option value={a.name}>{a.name}</option>
@@ -627,20 +655,26 @@
                 {/if}
               {/if}
             </div>
+            <div class="text-center">
+              <span class="badge rounded-pill text-bg-light border">or</span>
+            </div>
             <div>
               <label class="form-label" for="form-tool">Tools <span class="text-danger" aria-hidden="true">*</span></label>
-              <div class="border rounded p-2" style="max-height: 240px; overflow-y: auto;" on:change={() => form.area = ''}>
-                {#each selectableResources as r}
-                  {@const statusId = Number(r.statusId)}
-                  <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1}>
-                    <input class="form-check-input" type="checkbox" value={String(r.resourceId)} bind:group={form.resourceIds} disabled={statusId !== 1} />
-                    <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
-                    <span class="flex-grow-1">{r.name}</span>
-                    {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && r.historyUrl}
-                      <a href={r.historyUrl} target="_blank" rel="noreferrer" class="small">history</a>
-                    {/if}
-                  </label>
-                {/each}
+              <div class="border rounded p-2" on:change={() => form.area = ''}>
+                <input class="form-control form-control-sm mb-2" type="text" placeholder="Filter tools..." bind:value={toolFilter} />
+                <div style="max-height: 240px; overflow-y: auto;">
+                  {#each filteredCreateResources as r}
+                    {@const statusId = Number(r.statusId)}
+                    <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1}>
+                      <input class="form-check-input" type="checkbox" value={String(r.resourceId)} bind:group={form.resourceIds} disabled={statusId !== 1} />
+                      <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
+                      <span class="flex-grow-1">{r.name}</span>
+                      {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && r.historyUrl}
+                        <a href={r.historyUrl} target="_blank" rel="noreferrer" class="small">maint. history</a>
+                      {/if}
+                    </label>
+                  {/each}
+                </div>
               </div>
               <div class="form-text">Select one or more green/yellow tools. Red-tagged tools are not reservable.</div>
               {#if selectedResources.length}
@@ -687,6 +721,9 @@
               {submitting ? 'Saving...' : editingRef ? 'Update reservation' : 'Create reservation'}
             </button>
             {#if editingRef}
+              <button class="btn btn-outline-secondary" disabled={submitting} on:click={cancelEdit}>
+                Cancel
+              </button>
               <button class="btn btn-outline-danger" disabled={submitting} on:click={() => cancelReservation(editingRef)}>
                 Delete reservation
               </button>

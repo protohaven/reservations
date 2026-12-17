@@ -176,7 +176,7 @@ def _sync_tools(
         color = area_colors.get(area) or ""
         image_url = _attachment_url(_field(record, image_field), image_base_url)
         history_url = str(_scalar(_field(record, history_field)) or "").strip()
-        name = f"{area} - {tool_name}"
+        name = tool_name
 
         resource_id = _scalar(_field(record, booked_id_field))
         existing = (
