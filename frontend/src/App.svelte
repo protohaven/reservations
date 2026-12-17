@@ -184,6 +184,25 @@
   $: selectedResources = resources.filter((r) => selectedResourceIds.includes(String(r.resourceId)));
   $: selectedEditResource = resources.find((r) => String(r.resourceId) === String(form.resourceId)) || null;
 
+  const TABS = ['calendar', 'list', 'new', 'admin'];
+
+  function setTab(nextTab) {
+    if (!TABS.includes(nextTab)) return;
+    tab = nextTab;
+    if (typeof window !== 'undefined' && window.location.hash !== `#${nextTab}`) {
+      window.history.replaceState(null, '', `#${nextTab}`);
+    }
+  }
+
+  function syncTabFromHash() {
+    const requested = window.location.hash.replace('#', '');
+    if (TABS.includes(requested)) {
+      tab = requested;
+    } else {
+      setTab('calendar');
+    }
+  }
+
   async function loadMe() {
     try {
       config = await api.get('/api/config');
@@ -195,6 +214,7 @@
       const data = await api.get('/api/me');
       me = data.user;
       admin = data.admin;
+      if (tab === 'admin' && !admin) setTab('calendar');
       if (me) await loadData();
     } catch (e) {
       error = e.message;
@@ -262,7 +282,7 @@
 
   function selectDate(key) {
     form.date = key;
-    tab = 'new';
+    setTab('new');
   }
 
   async function submitReservation() {
@@ -360,7 +380,7 @@
     error = '';
     message = '';
     warning = '';
-    tab = 'new';
+    setTab('new');
     window.scrollTo(0, 0);
   }
 
@@ -375,7 +395,12 @@
     }
   }
 
-  onMount(loadMe);
+  onMount(() => {
+    syncTabFromHash();
+    window.addEventListener('hashchange', syncTabFromHash);
+    loadMe();
+    return () => window.removeEventListener('hashchange', syncTabFromHash);
+  });
 </script>
 
 <svelte:head>
@@ -450,11 +475,11 @@
     </header>
 
     <ul class="nav nav-tabs mb-4">
-      <li class="nav-item"><button class="nav-link" class:active={tab === 'calendar'} on:click={() => tab = 'calendar'}>Calendar</button></li>
-      <li class="nav-item"><button class="nav-link" class:active={tab === 'list'} on:click={() => tab = 'list'}>Reservations</button></li>
-      <li class="nav-item"><button class="nav-link" class:active={tab === 'new'} on:click={() => tab = 'new'}>New reservation</button></li>
+      <li class="nav-item"><button class="nav-link" class:active={tab === 'calendar'} on:click={() => setTab('calendar')}>Calendar</button></li>
+      <li class="nav-item"><button class="nav-link" class:active={tab === 'list'} on:click={() => setTab('list')}>Reservations</button></li>
+      <li class="nav-item"><button class="nav-link" class:active={tab === 'new'} on:click={() => setTab('new')}>New reservation</button></li>
       {#if admin}
-        <li class="nav-item"><button class="nav-link" class:active={tab === 'admin'} on:click={() => tab = 'admin'}>Resources</button></li>
+        <li class="nav-item"><button class="nav-link" class:active={tab === 'admin'} on:click={() => setTab('admin')}>Resources</button></li>
       {/if}
     </ul>
 
