@@ -2284,6 +2284,17 @@
                         <span class="selected-tool-status">{statusText(r)}</span>
                       </label>
                       <span class="selected-tool-actions">
+                        {#if r.imageUrl}
+                          <button
+                            type="button"
+                            class="selected-tool-thumb"
+                            title={`View ${r.name} photo`}
+                            aria-label={`View ${r.name} photo`}
+                            on:click={() => openLightbox(r)}
+                          >
+                            <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                          </button>
+                        {/if}
                         {#if tutorialUrl}
                           <a
                             class="tutorial-link"
@@ -2307,17 +2318,6 @@
                           >
                             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"/><path d="M12 7v5l3 2"/></svg>
                           </a>
-                        {/if}
-                        {#if r.imageUrl}
-                          <button
-                            type="button"
-                            class="selected-tool-thumb"
-                            title={`View ${r.name} photo`}
-                            aria-label={`View ${r.name} photo`}
-                            on:click={() => openLightbox(r)}
-                          >
-                            <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
-                          </button>
                         {/if}
                       </span>
                     </li>
@@ -2807,8 +2807,9 @@
     line-height: 1.3;
     overflow-wrap: anywhere;
   }
-  /* Tutorial, maintenance history and photo for a picker row, clustered at the
-     right edge of the row, clear of the checkbox and its label. */
+  /* Photo, tutorial and maintenance history for a picker row, clustered at the
+     right edge of the row, clear of the checkbox and its label. The photo sits
+     to the left of the two links so the links stay pinned to the edge. */
   .selected-tool-actions {
     display: inline-flex;
     align-items: center;
