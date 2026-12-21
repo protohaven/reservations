@@ -325,9 +325,6 @@
   }
 
   // --- Reservation timelines (Gantt) -------------------------------------
-  const GANTT_MINUTE = 60000;
-  const GANTT_HOUR = 60 * GANTT_MINUTE;
-
   // Start/end of a reservation as epoch milliseconds, or null when unusable.
   function reservationMs(reservation) {
     const start = new Date(reservation?.startDate).getTime();
@@ -395,30 +392,26 @@
     return bars;
   }
 
-  // The modal's timeline shows the reservation being edited plus a quarter of
-  // it either side, widened to take in any booking that lands in that padding
-  // and trimmed back to opening hours. A booking that sits outside opening
-  // hours keeps its own window, so the thing being edited is never cut off.
-  function ganttWindowFor(range, bars, hours) {
+  // The modal's timeline spans the whole of the reservation's first and last
+  // days during opening hours: from opening time on the start day to closing
+  // time on the end day. That leaves the empty space around the booking in
+  // view instead of cropping the chart tightly to it. A booking that reaches
+  // outside opening hours widens the window rather than being cut off.
+  function ganttWindowFor(range, startKey, endKey, hours) {
     if (!range) return null;
-    const span = Math.max(range.end - range.start, GANTT_MINUTE);
-    const pad = Math.max(30 * GANTT_MINUTE, span * 0.25);
-    let start = range.start - pad;
-    let end = range.end + pad;
-    for (const bar of bars || []) {
-      if (bar.end > start && bar.start < end) {
-        start = Math.min(start, bar.start);
-        end = Math.max(end, bar.end);
-      }
-    }
-    start = Math.floor(start / GANTT_HOUR) * GANTT_HOUR;
-    end = Math.ceil(end / GANTT_HOUR) * GANTT_HOUR;
-    if (end - start < 2 * GANTT_HOUR) end = start + 2 * GANTT_HOUR;
-    const openStart = easternWallToMs(isoDate(new Date(range.start)), hourKey(hours.start));
-    const closeEnd = easternWallToMs(isoDate(new Date(range.end)), hourKey(hours.end));
+    let start = range.start;
+    let end = range.end;
+    const openStart = easternWallToMs(
+      startKey || isoDate(new Date(range.start)),
+      hourKey(hours.start)
+    );
+    const closeEnd = easternWallToMs(
+      endKey || isoDate(new Date(range.end)),
+      hourKey(hours.end)
+    );
     if (closeEnd > openStart) {
-      start = Math.max(start, Math.min(openStart, range.start));
-      end = Math.min(end, Math.max(closeEnd, range.end));
+      start = Math.min(start, openStart);
+      end = Math.max(end, closeEnd);
     }
     return { start, end };
   }
@@ -1098,6 +1091,16 @@
   $: filteredSelectableResources = sortToolsByStatus(
     resources.filter((r) => matchesToolFilter(r, toolFilter))
   );
+  // Tools already ticked in the modal's picker gather at the top of the list,
+  // in their usual order, so a multi-tool selection stays in view while the
+  // rest of the list scrolls below it.
+  $: pickerResources = (() => {
+    const chosen = new Set(selectedResourceIds);
+    return [
+      ...filteredSelectableResources.filter((r) => chosen.has(String(r.resourceId))),
+      ...filteredSelectableResources.filter((r) => !chosen.has(String(r.resourceId)))
+    ];
+  })();
   $: areaOptions = areaOptionsFor(areas, toolFilter, selectedResourceIds);
 
   // --- Reservation modal timeline ----------------------------------------
@@ -1165,7 +1168,12 @@
     editingRefs,
     formRange
   );
-  $: modalGanttWindow = ganttWindowFor(formRange, modalGanttBars, timelineWindow);
+  $: modalGanttWindow = ganttWindowFor(
+    formRange,
+    form.date,
+    form.multiDay ? form.endDate || form.date : form.date,
+    timelineWindow
+  );
   $: modalGanttAnchors = formRange
     ? [
         {
@@ -2223,7 +2231,7 @@
             </div>
           {/if}
           <div>
-            <label class="form-label" for="form-tool">Tools <span class="text-danger" aria-hidden="true">*</span></label>
+            <label class="form-label" for="form-tool">Tools and Areas (areas shown at bottom) <span class="text-danger" aria-hidden="true">*</span></label>
             <div class="tool-picker border rounded p-2">
               <input
                 id="form-tool"
@@ -2236,7 +2244,7 @@
               />
               <div class="tool-picker-scroll">
                 <ul class="selected-tools tool-picker-list list-unstyled mb-0">
-                  {#each filteredSelectableResources as r (r.resourceId)}
+                  {#each pickerResources as r (r.resourceId)}
                     {@const statusId = Number(r.statusId)}
                     {@const checked = selectedResourceIds.includes(String(r.resourceId))}
                     <li
@@ -2255,17 +2263,6 @@
                             disabled={statusId !== 1 && !checked}
                             on:change={(e) => toggleToolSelection(r, e.currentTarget.checked)}
                           />
-                          {#if r.imageUrl}
-                            <button
-                              type="button"
-                              class="selected-tool-thumb"
-                              title={`View ${r.name} photo`}
-                              aria-label={`View ${r.name} photo`}
-                              on:click|preventDefault|stopPropagation={() => openLightbox(r)}
-                            >
-                              <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
-                            </button>
-                          {/if}
                           <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
                           <span class="selected-tool-label">
                             <strong>{r.name}</strong>
@@ -2274,10 +2271,21 @@
                         </span>
                         <span class="selected-tool-status">{statusText(r)}</span>
                       </label>
+                      {#if r.imageUrl}
+                        <button
+                          type="button"
+                          class="selected-tool-thumb"
+                          title={`View ${r.name} photo`}
+                          aria-label={`View ${r.name} photo`}
+                          on:click={() => openLightbox(r)}
+                        >
+                          <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                        </button>
+                      {/if}
                     </li>
                   {/each}
                 </ul>
-                {#if !filteredSelectableResources.length}
+                {#if !pickerResources.length}
                   <p class="text-muted small mb-0">No tools match this filter.</p>
                 {/if}
                 {#if areaOptions.length}
@@ -2682,6 +2690,10 @@
     flex-direction: column;
     gap: 0.25rem;
     min-width: 0;
+    /* Checkbox, both gaps and the status dot: the width of the icons ahead of
+       the text, so the status below can indent to line up with the tool name
+       instead of with the checkbox. */
+    --text-indent: calc(1rem + 0.6rem + 0.7rem + 0.6rem);
   }
   .selected-tool-name { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
   .selected-tool-label { min-width: 0; overflow-wrap: anywhere; }
@@ -2742,6 +2754,7 @@
     border-color: #fff;
   }
   .selected-tool-status {
+    padding-left: var(--text-indent);
     color: #6c757d;
     font-size: 0.85rem;
     line-height: 1.3;

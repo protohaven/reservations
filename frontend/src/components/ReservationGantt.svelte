@@ -42,9 +42,12 @@
     return new Intl.DateTimeFormat(LOCALE, { timeZone: TIME_ZONE, ...options }).format(new Date(ms));
   }
 
-  function tickLabel(at, step) {
+  function tickLabel(at, step, multiDay) {
     if (step >= 24 * HOUR) return fmt(at, { month: 'short', day: 'numeric' });
     if (step >= 12 * HOUR) return fmt(at, { month: 'short', day: 'numeric', hour: 'numeric' });
+    // A window spanning several days would otherwise repeat the same hour with
+    // nothing to tell the days apart.
+    if (multiDay && step >= 6 * HOUR) return fmt(at, { weekday: 'short', hour: 'numeric' });
     if (step < HOUR) return fmt(at, { hour: 'numeric', minute: '2-digit' });
     return fmt(at, { hour: 'numeric' });
   }
@@ -55,11 +58,12 @@
   function buildTicks(start, end) {
     const span = Math.max(1, end - start);
     const step = TICK_STEPS.find((candidate) => span / candidate <= 8) || 24 * HOUR;
+    const multiDay = span > 24 * HOUR;
     const count = Math.floor(span / step + 1e-6);
     const ticks = [];
     for (let i = 0; i <= count; i += 1) {
       const at = start + i * step;
-      ticks.push({ at, left: ((at - start) / span) * 100, label: tickLabel(at, step) });
+      ticks.push({ at, left: ((at - start) / span) * 100, label: tickLabel(at, step, multiDay) });
     }
     return ticks;
   }
@@ -386,6 +390,9 @@
     font-weight: 700;
     line-height: 1.1rem;
     white-space: nowrap;
+    /* The label hangs over the bars beside the anchor, so let the mouse reach
+       whatever is underneath it instead of swallowing the hover. */
+    pointer-events: none;
   }
   .gantt-anchor-start .gantt-anchor-label { right: 0.15rem; }
   .gantt-anchor-end .gantt-anchor-label { left: 0.15rem; color: #495057; }
