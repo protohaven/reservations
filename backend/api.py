@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from flask import Blueprint, jsonify, request
 
-from .auth import admin_required, current_user, login_required
+from .auth import current_user, login_required
 from .db import delete_reservation, get_reservation_by_ref, list_reservations, parse_dt
 from .notifications import notify_cancellation
 from .resource_cache import cache as resource_cache
@@ -142,14 +142,3 @@ def cancel_reservation(reference_number: str):
     if deleted:
         notify_cancellation(deleted, actor=user)
     return jsonify({"ok": True})
-
-
-@bp.post("/admin/resources/<int:resource_id>/status")
-@admin_required
-def admin_resource_status(resource_id: int):
-    data = request.get_json(silent=True) or {}
-    available = bool(data.get("available"))
-    resource = resource_cache.set_status(resource_id, 1 if available else 2)
-    if not resource:
-        return jsonify({"error": "Resource not found"}), 404
-    return jsonify({"resource": resource})

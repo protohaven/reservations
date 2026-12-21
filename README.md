@@ -91,6 +91,15 @@ Key sections:
 - `email/*` — reminder/cancellation delivery (`console` or `gmail`; see [Email setup (Gmail API)](#email-setup-gmail-api))
 - `airtable/*` — Airtable base/token/table/field mapping and refresh interval
 
+Only tools marked reservable in the tools table (the
+`airtable/fields/tools/reservable` field, `Reservable` by default) are loaded
+into the resource cache. A tool that loses its reservable flag is removed from
+the cache on the next refresh, and each tool's status is mirrored as its
+red/green/yellow colour state. The admin Resources tab is read-only: it links
+to `airtable/tools_url` (`AIRTABLE_TOOLS_URL`, derived from `airtable/base_id`
+and `airtable/tables/tools`, falling back to `https://airtable.com/`) for
+editing tools.
+
 For production, set `AUTH_DEV_MODE=false` and configure `oidc/issuer`,
 `oidc/client_id`, `oidc/client_secret`, and `oidc/redirect_uri`. Add the same
 client/redirect URI to `~/protohaven_api/config.yaml` under `oidc/clients`.
@@ -99,6 +108,12 @@ client/redirect URI to `~/protohaven_api/config.yaml` under `oidc/clients`.
 `https://<host>/auth/callback`. The provider sends the browser back there with
 `code` and `state`; if it points at any other path the app has no route for it
 and the visitor gets a 404 instead of a session.
+
+With dev mode off and OIDC configured there is no landing page: anonymous
+visitors to `/` are redirected straight to the identity provider, and any
+`401` from the API sends the browser to `/auth/login`. Signing out clears the
+session and sends the browser to `auth/logout_redirect_url`
+(`LOGOUT_REDIRECT_URL`, `http://protohaven.org` by default).
 
 ## Email setup (Gmail API)
 

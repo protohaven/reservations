@@ -126,14 +126,6 @@ class ResourceCache:
         with self._lock:
             self._resources.pop(int(resource_id), None)
 
-    def set_status(self, resource_id: int, status_id: int) -> Optional[dict[str, Any]]:
-        with self._lock:
-            resource = self._resources.get(int(resource_id))
-            if not resource:
-                return None
-            resource["statusId"] = int(status_id)
-        return self.get_resource(resource_id)
-
     def grouped_by_area(self) -> dict[str, list[dict[str, Any]]]:
         out: dict[str, list[dict[str, Any]]] = {}
         for resource in self.list_resources():

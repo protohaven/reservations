@@ -10,6 +10,7 @@ import jwt
 import requests
 from flask import Blueprint, abort, jsonify, redirect, request, session, url_for
 
+from .adapters.airtable import tools_table_url
 from .config import as_bool, as_csv, get_config
 
 bp = Blueprint("auth", __name__)
@@ -22,8 +23,26 @@ DISCOVERY_FIELDS = {
 }
 
 
-def _oidc_enabled() -> bool:
+DEFAULT_LOGOUT_REDIRECT = "http://protohaven.org"
+
+
+def dev_mode() -> bool:
+    return as_bool(get_config("auth/dev_mode"), default=False)
+
+
+def oidc_enabled() -> bool:
     return bool(get_config("oidc/issuer") and get_config("oidc/client_id"))
+
+
+def login_configured() -> bool:
+    """Return whether visitors can be sent straight to the OIDC provider."""
+    return oidc_enabled() and not dev_mode()
+
+
+def logout_redirect_url() -> str:
+    """Return the URL browsers land on after signing out."""
+    configured = str(get_config("auth/logout_redirect_url") or "").strip()
+    return configured or DEFAULT_LOGOUT_REDIRECT
 
 
 def _discovery() -> dict[str, str]:
@@ -124,13 +143,14 @@ def me():
 
 @bp.get("/api/config")
 def client_config():
-    dev_mode = as_bool(get_config("auth/dev_mode"), default=False)
+    dev_mode_enabled = dev_mode()
     return jsonify(
         {
             "appName": get_config("app/name", "Protohaven Reservations"),
-            "oidcEnabled": _oidc_enabled() and not dev_mode,
-            "devMode": dev_mode,
+            "oidcEnabled": oidc_enabled() and not dev_mode_enabled,
+            "devMode": dev_mode_enabled,
             "loggedIn": bool(session.get("user")),
+            "resourceAdminUrl": tools_table_url(),
             "businessHours": {
                 "start": int(get_config("reservations/business_hours/start", 10)),
                 "end": int(get_config("reservations/business_hours/end", 22)),
@@ -141,14 +161,14 @@ def client_config():
 
 @bp.get("/auth/login")
 def login():
-    if not _oidc_enabled():
-        if as_bool(get_config("auth/dev_mode"), default=False):
+    if not oidc_enabled():
+        if dev_mode():
             return redirect("/?login=dev")
         return (
             "OIDC is not configured (set oidc/issuer, oidc/client_id, oidc/client_secret)",
             503,
         )
-    if as_bool(get_config("auth/dev_mode"), default=False):
+    if dev_mode():
         return redirect("/?login=dev")
     discovery = _discovery()
     state = secrets.token_urlsafe(32)
@@ -230,7 +250,7 @@ def callback():
 
 @bp.post("/auth/dev-login")
 def dev_login():
-    if not as_bool(get_config("auth/dev_mode"), default=False):
+    if not dev_mode():
         abort(404)
     data = request.get_json(silent=True) or request.form
     email = str(data.get("email") or "").strip()
@@ -261,4 +281,4 @@ def dev_login():
 @bp.post("/auth/logout")
 def logout():
     session.clear()
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "redirect": logout_redirect_url()})

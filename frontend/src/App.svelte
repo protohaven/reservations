@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { api } from '$lib/api.js';
 
   let loading = true;
@@ -20,6 +20,13 @@
   let reservations = [];
   let allReservations = false;
   let limitSummary = null;
+
+  // The reservations list is an agenda that starts at `listAnchor` (today by
+  // default) and runs forward, so past reservations are hidden unless the
+  // user explicitly navigates to them.
+  let listAnchor = isoDate(new Date());
+  let listFocusRef = '';
+  const LIST_WINDOW_DAYS = 30;
 
   let viewYear = new Date().getFullYear();
   let viewMonth = new Date().getMonth();
@@ -49,18 +56,22 @@
     return `${y}-${m}-${day}`;
   }
 
+  function parseIsoDate(key) {
+    const [y, m, d] = String(key || '').split('-').map(Number);
+    return new Date(y || 1970, (m || 1) - 1, d || 1);
+  }
+
+  function shiftIsoDate(key, days) {
+    const date = parseIsoDate(key || isoDate(new Date()));
+    date.setDate(date.getDate() + days);
+    return isoDate(date);
+  }
+
   function timeValue(value) {
     if (!value) return '';
     const d = new Date(value);
     if (isNaN(d)) return '';
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  }
-
-  function fmtDate(value) {
-    if (!value) return '';
-    const d = new Date(value);
-    if (isNaN(d)) return value;
-    return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
   }
 
   function fmtTime(value) {
@@ -70,8 +81,13 @@
     return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   }
 
-  function fmtDateTime(value) {
-    return `${fmtDate(value)} ${fmtTime(value)}`;
+  function fmtDayHeading(key) {
+    const date = parseIsoDate(key);
+    return date.toLocaleDateString(undefined, {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric'
+    });
   }
 
   function fmtDuration(startValue, endValue) {
@@ -127,12 +143,81 @@
     return Math.max(0, (overlapEnd - overlapStart) / 60);
   }
 
+  function statusName(resource) {
+    const status = String(resource?.status || '').trim().toLowerCase();
+    if (['green', 'yellow', 'red'].includes(status)) {
+      return status.charAt(0).toUpperCase() + status.slice(1);
+    }
+    return Number(resource?.statusId) === 1 ? 'Green' : 'Red';
+  }
+
   function statusDotClass(resource) {
-    const status = String(resource?.status || '').toLowerCase();
+    const status = String(resource?.status || '').trim().toLowerCase();
     if (status === 'green') return 'dot-green';
     if (status === 'yellow') return 'dot-yellow';
     if (status === 'red') return 'dot-red';
-    return 'dot-secondary';
+    return Number(resource?.statusId) === 1 ? 'dot-green' : 'dot-red';
+  }
+
+  const DEFAULT_CALENDAR_COLOR = '#68c8e1';
+  // White text on a calendar block needs a background no lighter than this.
+  const MAX_CALENDAR_LUMINANCE = 0.18;
+
+  function parseHexColor(value) {
+    const match = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(value || '').trim());
+    if (!match) return null;
+    let hex = match[1];
+    if (hex.length === 3) {
+      hex = hex
+        .split('')
+        .map((c) => c + c)
+        .join('');
+    }
+    return [
+      parseInt(hex.slice(0, 2), 16),
+      parseInt(hex.slice(2, 4), 16),
+      parseInt(hex.slice(4, 6), 16)
+    ];
+  }
+
+  function resolveColorChannels(value) {
+    const text = String(value || '').trim();
+    if (!text) return null;
+    const hex = parseHexColor(text);
+    if (hex) return hex;
+    if (typeof document === 'undefined' || !document.body) return null;
+    // Resolve CSS colour names (e.g. "yellow") through the browser.
+    const probe = document.createElement('span');
+    probe.style.display = 'none';
+    probe.style.color = text;
+    if (!probe.style.color) return null;
+    document.body.appendChild(probe);
+    const computed = window.getComputedStyle(probe).color || '';
+    probe.remove();
+    const match = /^rgba?\(([^)]+)\)$/.exec(computed);
+    if (!match) return null;
+    const parts = match[1].split(',').map((part) => Number.parseFloat(part));
+    if (parts.length < 3 || parts.slice(0, 3).some((n) => Number.isNaN(n))) return null;
+    return parts.slice(0, 3).map((n) => Math.max(0, Math.min(255, Math.round(n))));
+  }
+
+  function relativeLuminance([r, g, b]) {
+    const channel = (value) => {
+      const c = value / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+  }
+
+  function calendarBackground(color) {
+    const channels = resolveColorChannels(color) || parseHexColor(DEFAULT_CALENDAR_COLOR);
+    let [r, g, b] = channels;
+    for (let i = 0; i < 40 && relativeLuminance([r, g, b]) > MAX_CALENDAR_LUMINANCE; i++) {
+      r *= 0.92;
+      g *= 0.92;
+      b *= 0.92;
+    }
+    return `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`;
   }
 
   function matchesToolFilter(resource, query) {
@@ -164,6 +249,37 @@
     return new Date(viewYear, viewMonth + 1, 0, 23, 59, 59);
   }
 
+  function isGenericTitle(title) {
+    return String(title || '').trim().toLowerCase() === 'reservation';
+  }
+
+  function effectiveTitle(reservation) {
+    const title = String(reservation?.title || '').trim();
+    if (title && !isGenericTitle(title)) return title;
+    // Booked syncs store the placeholder title "Reservation"; show what was
+    // actually reserved instead.
+    return displayResourceName(reservation?.resource) || 'Reservation';
+  }
+
+  function clusterTitle(reservations) {
+    const generic = reservations.every(
+      (r) => !String(r.title || '').trim() || isGenericTitle(r.title)
+    );
+    if (generic && reservations.length > 1) {
+      const areas = [
+        ...new Set(
+          reservations
+            .map((r) => String(r.resource?.area || r.resourceArea || '').trim())
+            .filter(Boolean)
+        )
+      ];
+      const label = areas.join(', ') || 'Reservation';
+      return `${label} (${reservations.length} tools)`;
+    }
+    const titles = [...new Set(reservations.map(effectiveTitle))];
+    return titles.join(', ');
+  }
+
   function clusterReservations(items) {
     const groups = new Map();
     for (const r of items) {
@@ -182,17 +298,43 @@
     }
     return [...groups.values()]
       .map((group) => {
-        const titles = [...new Set(group.reservations.map((r) => r.title))];
         const resourceNames = [
           ...new Set(group.reservations.map((r) => displayResourceName(r.resource)))
         ];
         return {
           ...group,
-          title: titles.length === 1 ? titles[0] : titles.join(', '),
+          title: clusterTitle(group.reservations),
           resourceNames
         };
       })
       .sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)));
+  }
+
+  function clusterDateKey(cluster) {
+    return isoDate(new Date(cluster.startDate));
+  }
+
+  function groupClustersByDate(clusters) {
+    const groups = new Map();
+    for (const cluster of clusters) {
+      const key = clusterDateKey(cluster);
+      if (!groups.has(key)) groups.set(key, { key, clusters: [] });
+      groups.get(key).clusters.push(cluster);
+    }
+    return [...groups.values()].sort((a, b) => a.key.localeCompare(b.key));
+  }
+
+  // Always show today's section so the current date is visible and highlighted,
+  // as long as today falls inside the visible agenda window.
+  function withTodaySection(groups, today, anchor) {
+    if (groups.some((group) => group.key === today)) return groups;
+    if (!today || !anchor) return groups;
+    if (anchor <= today && today <= shiftIsoDate(anchor, LIST_WINDOW_DAYS)) {
+      return [{ key: today, clusters: [] }, ...groups].sort((a, b) =>
+        a.key.localeCompare(b.key)
+      );
+    }
+    return groups;
   }
 
   function buildCalendar(year, month, reservations) {
@@ -222,8 +364,14 @@
     return cells;
   }
 
+  $: todayKey = isoDate(new Date());
   $: calendarCells = buildCalendar(viewYear, viewMonth, reservations);
   $: clusteredReservations = clusterReservations(reservations);
+  $: listClusters = clusteredReservations.filter(
+    (cluster) => clusterDateKey(cluster) >= listAnchor
+  );
+  $: listDayGroups = groupClustersByDate(listClusters);
+  $: listDaySections = withTodaySection(listDayGroups, todayKey, listAnchor);
   $: selectedArea = areas.find((a) => a.name === form.area) || null;
   $: selectedAreaResources = selectedArea
     ? selectedArea.resources.filter((r) => Number(r.statusId) === 1)
@@ -242,20 +390,40 @@
 
   const TABS = ['calendar', 'list', 'new', 'admin'];
 
+  function hashTab() {
+    if (typeof window === 'undefined') return '';
+    return window.location.hash.replace('#', '');
+  }
+
+  function setHashTab(nextTab) {
+    if (typeof window === 'undefined' || hashTab() === nextTab) return;
+    // Pushing a hash entry keeps back/forward navigation between tabs working.
+    window.location.hash = nextTab;
+  }
+
   function setTab(nextTab) {
-    if (!TABS.includes(nextTab)) return;
+    if (!TABS.includes(nextTab)) return undefined;
+    const previous = tab;
     tab = nextTab;
-    if (typeof window !== 'undefined' && window.location.hash !== `#${nextTab}`) {
-      window.history.replaceState(null, '', `#${nextTab}`);
+    setHashTab(nextTab);
+    if (me && (previous === 'list') !== (nextTab === 'list')) {
+      return loadReservations();
     }
+    return undefined;
   }
 
   function syncTabFromHash() {
-    const requested = window.location.hash.replace('#', '');
-    if (TABS.includes(requested)) {
-      tab = requested;
-    } else {
-      setTab('calendar');
+    const requested = hashTab();
+    const next = TABS.includes(requested) ? requested : 'calendar';
+    if (next === tab && requested === next) return;
+    const previous = tab;
+    tab = next;
+    if (hashTab() !== next) {
+      // Normalize an unknown/empty hash without adding a history entry.
+      window.history.replaceState(null, '', `#${next}`);
+    }
+    if (me && (previous === 'list') !== (next === 'list')) {
+      loadReservations();
     }
   }
 
@@ -265,6 +433,11 @@
       if (!config.loggedIn) {
         me = null;
         admin = false;
+        // Production has no sign-in landing page: hand the visitor straight
+        // to the OIDC provider.
+        if (config.oidcEnabled && !config.devMode) {
+          window.location.href = '/auth/login';
+        }
         return;
       }
       const data = await api.get('/api/me');
@@ -298,17 +471,27 @@
     areas = data.areas || [];
   }
 
-  async function loadReservations() {
-    const params = new URLSearchParams();
-    params.set('mine', allReservations ? '0' : '1');
-    params.set('start', `${isoDate(monthStart())}T00:00:00`);
-    params.set('end', `${isoDate(monthEnd())}T23:59:59`);
-    const data = await api.get(`/api/reservations?${params.toString()}`);
-    reservations = data.reservations || [];
+  function reservationWindow() {
+    if (tab === 'list') {
+      const start = parseIsoDate(listAnchor || isoDate(new Date()));
+      const end = new Date(start);
+      end.setDate(end.getDate() + LIST_WINDOW_DAYS);
+      return { start: `${isoDate(start)}T00:00:00`, end: `${isoDate(end)}T23:59:59` };
+    }
+    return {
+      start: `${isoDate(monthStart())}T00:00:00`,
+      end: `${isoDate(monthEnd())}T23:59:59`
+    };
   }
 
-  function login() {
-    window.location.href = '/auth/login';
+  async function loadReservations() {
+    const params = new URLSearchParams();
+    const range = reservationWindow();
+    params.set('mine', allReservations ? '0' : '1');
+    params.set('start', range.start);
+    params.set('end', range.end);
+    const data = await api.get(`/api/reservations?${params.toString()}`);
+    reservations = data.reservations || [];
   }
 
   async function devLoginSubmit() {
@@ -325,8 +508,14 @@
   }
 
   async function logout() {
-    await api.post('/auth/logout', {});
-    window.location.href = '/';
+    let redirectTo = '/';
+    try {
+      const data = await api.post('/auth/logout', {});
+      if (data?.redirect) redirectTo = data.redirect;
+    } catch (e) {
+      error = e.message;
+    }
+    window.location.href = redirectTo;
   }
 
   function changeMonth(delta) {
@@ -344,6 +533,68 @@
   function selectDate(key) {
     form.date = key;
     setTab('new');
+  }
+
+  function setListAnchor(key) {
+    if (!key) return;
+    listAnchor = key;
+    listFocusRef = '';
+    loadReservations();
+  }
+
+  function shiftListAnchor(days) {
+    setListAnchor(shiftIsoDate(listAnchor, days));
+  }
+
+  function jumpToToday() {
+    setListAnchor(isoDate(new Date()));
+  }
+
+  function clusterHasFocus(cluster) {
+    if (!listFocusRef) return false;
+    return cluster.reservations.some((r) => r.referenceNumber === listFocusRef);
+  }
+
+  function clusterFocusRef(cluster) {
+    const match = cluster.reservations.find((r) => r.referenceNumber === listFocusRef);
+    return (match || cluster.reservations[0]).referenceNumber;
+  }
+
+  function scrollToFocusedReservation() {
+    if (!listFocusRef || typeof document === 'undefined') return;
+    const rows = [...document.querySelectorAll('[data-reservation-ref]')];
+    const row = rows.find(
+      (el) => el.getAttribute('data-reservation-ref') === listFocusRef
+    );
+    if (row && row.scrollIntoView) {
+      row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }
+
+  async function openInList(reservation) {
+    listAnchor = isoDate(new Date(reservation.startDate));
+    listFocusRef = reservation.referenceNumber || '';
+    if (tab === 'list') {
+      await loadReservations();
+    } else {
+      await setTab('list');
+    }
+    await tick();
+    scrollToFocusedReservation();
+  }
+
+  function openDayInList(dayKey, reservation) {
+    if (reservation) {
+      openInList(reservation);
+      return;
+    }
+    listAnchor = dayKey;
+    listFocusRef = '';
+    if (tab === 'list') {
+      loadReservations();
+    } else {
+      setTab('list');
+    }
   }
 
   async function submitReservation() {
@@ -458,17 +709,6 @@
     window.scrollTo(0, 0);
   }
 
-  async function toggleResource(resource) {
-    try {
-      const available = Number(resource.statusId) !== 1;
-      await api.post(`/api/admin/resources/${resource.resourceId}/status`, { available });
-      await loadResources();
-      message = `${resource.name} is now ${available ? 'available' : 'unavailable'}`;
-    } catch (e) {
-      error = e.message;
-    }
-  }
-
   onMount(() => {
     syncTabFromHash();
     window.addEventListener('hashchange', syncTabFromHash);
@@ -534,7 +774,8 @@
           <button class="btn btn-primary" on:click={devLoginSubmit}>Dev sign in</button>
         </div>
       {:else}
-        <button class="btn btn-primary" on:click={login}>Sign in with OIDC</button>
+        <p class="text-muted mb-0">Redirecting to sign in…</p>
+        <a class="btn btn-primary mt-3" href="/auth/login">Continue to sign in</a>
       {/if}
     </div>
   </div>
@@ -575,13 +816,15 @@
               <div class="day-number">{cell.date.getDate()}</div>
               <div class="day-reservations">
                 {#each cell.clusters.slice(0, 3) as cluster}
-                  <button class="cal-event" style={`background:${cluster.reservations[0]?.resource?.color || '#68c8e1'}`} title={`${cluster.title} — click to edit`} on:click|stopPropagation={() => editReservation(cluster.reservations[0])}>
+                  <button class="cal-event" style={`background:${calendarBackground(cluster.reservations[0]?.resource?.color)}`} title={`${cluster.title} — click to view in reservations list`} on:click|stopPropagation={() => openInList(cluster.reservations[0])}>
                     {fmtTime(cluster.startDate)} {cluster.title}
                     {#if cluster.reservations.length > 1}<span class="badge rounded-pill text-bg-light ms-1">{cluster.reservations.length}</span>{/if}
                   </button>
                 {/each}
                 {#if cell.clusters.length > 3}
-                  <div class="more">+{cell.clusters.length - 3} more</div>
+                  <button class="more" on:click|stopPropagation={() => openDayInList(cell.key, cell.clusters[3].reservations[0])}>
+                    +{cell.clusters.length - 3} more reservations
+                  </button>
                 {/if}
               </div>
             </div>
@@ -596,23 +839,29 @@
       </section>
     {:else if tab === 'list'}
       <section class="card shadow-sm p-3">
-        <div class="d-flex justify-content-between align-items-center mb-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
           <h2 class="h4 mb-0">Reservations</h2>
+          <div class="d-flex align-items-center gap-2" role="group" aria-label="Jump to a date">
+            <button class="btn btn-sm btn-outline-secondary" aria-label="Previous day" on:click={() => shiftListAnchor(-1)}>‹ Prev</button>
+            <input class="form-control form-control-sm list-date-input" type="date" aria-label="Jump to date" value={listAnchor} on:change={(e) => setListAnchor(e.currentTarget.value)} />
+            <button class="btn btn-sm btn-outline-secondary" aria-label="Next day" on:click={() => shiftListAnchor(1)}>Next ›</button>
+            <button class="btn btn-sm btn-outline-primary" on:click={jumpToToday}>Today</button>
+          </div>
           {#if admin}
-            <div class="form-check">
+            <div class="form-check mb-0">
               <input class="form-check-input" type="checkbox" id="show-all-list" bind:checked={allReservations} on:change={loadReservations} />
               <label class="form-check-label" for="show-all-list">Show all reservations</label>
             </div>
           {/if}
         </div>
-        {#if reservations.length === 0}
-          <p class="text-muted">No reservations in this month.</p>
+        {#if listDaySections.length === 0}
+          <p class="text-muted">No reservations from {fmtDayHeading(listAnchor)} onward.</p>
         {:else}
           <div class="table-responsive">
             <table class="table table-hover align-middle">
               <thead>
                 <tr>
-                  <th>When</th>
+                  <th>Time</th>
                   <th>Duration</th>
                   <th>Resource</th>
                   <th>Title</th>
@@ -621,20 +870,33 @@
                 </tr>
               </thead>
               <tbody>
-                {#each clusteredReservations as cluster}
-                  <tr class="reservation-row" role="button" tabindex="0" on:click={() => editReservation(cluster.reservations[0])} on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}>
-                    <td>{fmtDateTime(cluster.startDate)}</td>
-                    <td>{fmtDuration(cluster.startDate, cluster.endDate)}</td>
-                    <td>{cluster.resourceNames.join(', ')}</td>
-                    <td>{cluster.title}</td>
-                    {#if admin}<td>{cluster.user?.email || cluster.userId}</td>{/if}
-                    <td class="text-end">
-                      <button class="btn btn-sm btn-outline-secondary" on:click|stopPropagation={() => editReservation(cluster.reservations[0])}>Edit</button>
-                      {#if cluster.reservations.length === 1}
-                        <button class="btn btn-sm btn-outline-danger" on:click|stopPropagation={() => cancelReservation(cluster.reservations[0].referenceNumber)}>Cancel</button>
-                      {/if}
-                    </td>
+                {#each listDaySections as group (group.key)}
+                  <tr class="date-row" class:today={group.key === todayKey} data-day={group.key}>
+                    <th colspan={admin ? 6 : 5}>
+                      <span>{fmtDayHeading(group.key)}</span>
+                      {#if group.key === todayKey}<span class="badge text-bg-primary ms-2">Today</span>{/if}
+                    </th>
                   </tr>
+                  {#if group.clusters.length === 0}
+                    <tr class="empty-row">
+                      <td colspan={admin ? 6 : 5} class="text-muted">No reservations</td>
+                    </tr>
+                  {/if}
+                  {#each group.clusters as cluster (cluster.key)}
+                    <tr class="reservation-row" class:focused={clusterHasFocus(cluster)} data-reservation-ref={clusterFocusRef(cluster)} role="button" tabindex="0" on:click={() => editReservation(cluster.reservations[0])} on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}>
+                      <td>{fmtTime(cluster.startDate)} – {fmtTime(cluster.endDate)}</td>
+                      <td>{fmtDuration(cluster.startDate, cluster.endDate)}</td>
+                      <td>{cluster.resourceNames.join(', ')}</td>
+                      <td>{cluster.title}</td>
+                      {#if admin}<td>{cluster.user?.email || cluster.userId}</td>{/if}
+                      <td class="text-end">
+                        <button class="btn btn-sm btn-outline-secondary" on:click|stopPropagation={() => editReservation(cluster.reservations[0])}>Edit</button>
+                        {#if cluster.reservations.length === 1}
+                          <button class="btn btn-sm btn-outline-danger" on:click|stopPropagation={() => cancelReservation(cluster.reservations[0].referenceNumber)}>Cancel</button>
+                        {/if}
+                      </td>
+                    </tr>
+                  {/each}
                 {/each}
               </tbody>
             </table>
@@ -795,10 +1057,14 @@
       </section>
     {:else if tab === 'admin' && admin}
       <section class="card shadow-sm p-3">
-        <div class="d-flex justify-content-between align-items-center mb-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
           <h2 class="h4 mb-0">Resources</h2>
           <span class="text-muted">{resources.length} resource(s)</span>
         </div>
+        <p class="text-muted small mb-3">
+          Tool availability is managed in Airtable.
+          <a href={config?.resourceAdminUrl || 'https://airtable.com/'} target="_blank" rel="noreferrer" class="edit-tools-link">Edit tools in Airtable ↗</a>
+        </p>
         <div class="table-responsive">
           <table class="table table-hover align-middle">
             <thead>
@@ -807,7 +1073,6 @@
                 <th>Area</th>
                 <th>Tool code</th>
                 <th>Status</th>
-                <th></th>
               </tr>
             </thead>
             <tbody>
@@ -816,11 +1081,11 @@
                   <td>{r.name}</td>
                   <td>{r.area || ''}</td>
                   <td>{r.toolCode || ''}</td>
-                  <td><span class="badge" class:bg-success={Number(r.statusId) === 1} class:bg-secondary={Number(r.statusId) !== 1}>{Number(r.statusId) === 1 ? 'Available' : 'Unavailable'}</span></td>
-                  <td class="text-end">
-                    <button class="btn btn-sm btn-outline-secondary" on:click={() => toggleResource(r)}>
-                      {Number(r.statusId) === 1 ? 'Mark unavailable' : 'Mark available'}
-                    </button>
+                  <td>
+                    <span class="d-inline-flex align-items-center gap-2">
+                      <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
+                      <span class="status-label">{statusName(r)}</span>
+                    </span>
                   </td>
                 </tr>
               {/each}
@@ -834,6 +1099,19 @@
 
 <style>
   .reservation-row { cursor: pointer; }
+  .reservation-row.focused { background-color: #fff3cd; }
+  .list-date-input { width: 11rem; }
+  .date-row th {
+    background: #f8f9fa;
+    font-weight: 600;
+    color: #495057;
+  }
+  .date-row.today th {
+    background: #e7f5fa;
+    color: #0b5c72;
+    box-shadow: inset 3px 0 0 var(--bs-primary, #68c8e1);
+  }
+  .status-label { font-weight: 600; }
   .red-tagged { opacity: 0.65; }
   .red-tagged .flex-grow-1,
   .red-tagged a { filter: grayscale(1); }
@@ -900,5 +1178,14 @@
     white-space: nowrap;
     text-overflow: ellipsis;
   }
-  .more { font-size: 0.7rem; color: #6c757d; }
+  .more {
+    border: 0;
+    background: none;
+    padding: 0;
+    text-align: left;
+    font-size: 0.7rem;
+    color: #0b5c72;
+    text-decoration: underline;
+    cursor: pointer;
+  }
 </style>

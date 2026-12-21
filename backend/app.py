@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 
-from flask import Flask, jsonify, send_from_directory
+from flask import Flask, jsonify, redirect, send_from_directory, session
 
 from . import api, auth, booked_api
 from .config import as_bool, get_config
@@ -76,6 +76,10 @@ def create_app() -> Flask:
             ("api/", "auth/", "Resources", "Reservations", "Users", "Groups")
         ):
             return jsonify({"error": "not found"}), 404
+        # In production the app has no landing page: anonymous visitors go
+        # straight to the OIDC provider instead of a "Sign in" button.
+        if path in SPA_PATHS and not session.get("user") and auth.login_configured():
+            return redirect("/auth/login")
         full_path = os.path.join(STATIC_DIR, path) if path else ""
         if path and os.path.isfile(full_path):
             return send_from_directory(STATIC_DIR, path)

@@ -19,6 +19,8 @@ database:
 auth:
   # When true, /auth/dev-login is available and OIDC is bypassed.
   dev_mode: ${AUTH_DEV_MODE:-true}
+  # Where browsers are sent after signing out.
+  logout_redirect_url: ${LOGOUT_REDIRECT_URL:-http://protohaven.org}
   dev_roles: ${DEV_ROLES:-Admin}
   # OIDC roles (from the OIDC provider's `roles` claim) that grant admin access.
   admin_roles: ${ADMIN_ROLES:-Admin}
@@ -101,6 +103,9 @@ airtable:
   enabled: ${AIRTABLE_ENABLED:-false}
   token: ${AIRTABLE_TOKEN:-}
   base_id: ${AIRTABLE_BASE_ID:-}
+  # Admin "edit tools" link in the Resources tab; derived from base_id and
+  # tables/tools when unset.
+  tools_url: ${AIRTABLE_TOOLS_URL:-}
   tables:
     areas: ${AIRTABLE_AREAS_TABLE:-}
     tools: ${AIRTABLE_TOOLS_TABLE:-}

@@ -24,6 +24,18 @@ def db_mode() -> str:
     return str(get_config("general/db_mode", "nocodb")).strip().lower()
 
 
+def tools_table_url() -> str:
+    """Return the table URL admins use to edit tools outside this app."""
+    configured = str(get_config("airtable/tools_url") or "").strip()
+    if configured:
+        return configured
+    base_id = str(get_config("airtable/base_id") or "").strip()
+    table = str(get_config("airtable/tables/tools") or "").strip()
+    if base_id and table:
+        return f"https://airtable.com/{base_id}/{table}"
+    return "https://airtable.com/"
+
+
 def _airtable_headers() -> dict[str, str]:
     return {
         "Authorization": f"Bearer {get_config('airtable/token')}",
@@ -133,6 +145,41 @@ def _attachment_url(value: Any, base_url: str = "") -> str:
     return ""
 
 
+def _status_name(value: Any) -> str:
+    """Map a free-text tool status onto the red/green/yellow colour state."""
+    status_text = str(value or "").strip().lower()
+    if status_text.startswith(("green", "available", "operational")):
+        return "green"
+    if status_text.startswith("yellow"):
+        return "yellow"
+    return "red"
+
+
+def _drop_non_reservable(
+    record: dict[str, Any],
+    *,
+    name: str,
+    tool_code: str,
+    booked_id_field: str,
+    changes: list[str],
+) -> None:
+    """Remove a cached resource that is no longer marked reservable."""
+    resource_id = _scalar(_field(record, booked_id_field))
+    existing = (
+        resource_cache.get_resource(int(resource_id))
+        if resource_id is not None
+        else None
+    )
+    if existing is None and tool_code:
+        existing = resource_cache.find_by_tool_code(tool_code)
+    if existing is None:
+        log.debug("Ignoring non-reservable tool %s", name)
+        return
+    resource_cache.delete_resource(int(existing["resourceId"]))
+    changes.append(f"Remove #{existing['resourceId']} {name} (not reservable)")
+    log.info("Removed non-reservable tool %s", name)
+
+
 def _sync_tools(
     tools_raw: list[dict[str, Any]],
     area_by_id: dict[str, str],
@@ -163,14 +210,19 @@ def _sync_tools(
         if not area:
             log.warning("Skipping tool '%s' with no area", tool_name)
             continue
-        reservable = bool(_field(record, reservable_field, False))
-        status_text = str(_field(record, status_field) or "").strip().lower()
-        if status_text.startswith(("green", "available", "operational")):
-            status_name = "green"
-        elif status_text.startswith("yellow"):
-            status_name = "yellow"
-        else:
-            status_name = "red"
+        reservable = as_bool(_field(record, reservable_field, False))
+        if not reservable:
+            # Tools that cannot be reserved are never stored in the resource
+            # cache (they were previously mirrored with a forced red status).
+            _drop_non_reservable(
+                record,
+                name=tool_name,
+                tool_code=tool_code,
+                booked_id_field=booked_id_field,
+                changes=changes,
+            )
+            continue
+        status_name = _status_name(_field(record, status_field))
         status = 1 if status_name in ("green", "yellow") else 2
         clearance = _linked_name(_field(record, clearance_field), {}) or ""
         color = area_colors.get(area) or ""
@@ -204,8 +256,8 @@ def _sync_tools(
 
         payload = {
             "name": name,
-            "statusId": status if reservable else 2,
-            "status": status_name if reservable else "red",
+            "statusId": status,
+            "status": status_name,
             "color": color,
             "imageUrl": image_url,
             "historyUrl": history_url,

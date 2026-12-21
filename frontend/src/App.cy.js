@@ -15,6 +15,48 @@ function localIso(day, hour, minute = 0) {
   return new Date(now.getFullYear(), now.getMonth(), day, hour, minute).toISOString();
 }
 
+// The reservations list hides past dates, so fixtures live on days that are
+// both >= today and inside the current month.
+function futureDay(offset) {
+  const now = new Date();
+  const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  return Math.min(now.getDate() + offset, lastDay);
+}
+
+function relativeIso(dayOffset, hour, minute = 0) {
+  const date = new Date();
+  date.setDate(date.getDate() + dayOffset);
+  date.setHours(hour, minute, 0, 0);
+  return date.toISOString();
+}
+
+function isoKeyForDay(day) {
+  const now = new Date();
+  const date = new Date(now.getFullYear(), now.getMonth(), day);
+  return localKey(date);
+}
+
+function localKey(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+    date.getDate()
+  ).padStart(2, '0')}`;
+}
+
+function isoKeyForOffset(dayOffset) {
+  const date = new Date();
+  date.setDate(date.getDate() + dayOffset);
+  return localKey(date);
+}
+
+function luminanceOf(cssColor) {
+  const [r, g, b] = cssColor.match(/\d+/g).slice(0, 3).map(Number);
+  const channel = (value) => {
+    const c = value / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+}
+
 function resourcesFixture() {
   return [
     {
@@ -85,16 +127,16 @@ function reservationFixture(overrides) {
     userName: 'Ada Lovelace',
     title: 'Ada Lovelace',
     description: '',
-    startDate: localIso(15, 10, 0),
-    endDate: localIso(15, 12, 0),
+    startDate: localIso(futureDay(1), 10, 0),
+    endDate: localIso(futureDay(1), 12, 0),
     resource: { ...resourceSnapshot(resourceId), resourceId },
     ...overrides
   };
 }
 
 function reservationFixtures() {
-  const start = localIso(15, 10, 0);
-  const end = localIso(15, 12, 0);
+  const start = localIso(futureDay(1), 10, 0);
+  const end = localIso(futureDay(1), 12, 0);
   const saw = reservationFixture({ referenceNumber: 'R1', resourceId: 1, startDate: start, endDate: end });
   const planer = reservationFixture({ referenceNumber: 'R2', resourceId: 2, startDate: start, endDate: end });
   const bandSaw = reservationFixture({
@@ -105,8 +147,8 @@ function reservationFixtures() {
     userEmail: 'grace@example.org',
     userName: 'Grace Hopper',
     title: 'Grace Hopper',
-    startDate: localIso(16, 13, 0),
-    endDate: localIso(16, 15, 30),
+    startDate: localIso(futureDay(2), 13, 0),
+    endDate: localIso(futureDay(2), 15, 30),
     resource: { ...resourceSnapshot(3), resourceId: 3 }
   });
   return [saw, planer, bandSaw];
@@ -144,6 +186,7 @@ function mountApp({ loggedIn = true, admin = true, hash = 'calendar', reservatio
       oidcEnabled: false,
       devMode: true,
       loggedIn,
+      resourceAdminUrl: 'https://airtable.com/appTest/tblTools',
       businessHours: BUSINESS_HOURS
     }
   }).as('config');
@@ -202,7 +245,7 @@ describe('reservations app', () => {
     mountApp({ hash: 'list' });
 
     cy.get('table thead')
-      .should('contain', 'When')
+      .should('contain', 'Time')
       .and('contain', 'Duration')
       .and('contain', 'Resource')
       .and('contain', 'Title')
@@ -215,6 +258,168 @@ describe('reservations app', () => {
       .and('contain', 'Ada Lovelace')
       .and('not.contain', '2 tools');
     cy.contains('tbody tr', 'Grace Hopper').should('contain', '2h 30m');
+  });
+
+  it('groups reservations under date sections with time-only rows', () => {
+    mountApp({ hash: 'list' });
+
+    const dayKey = isoKeyForDay(futureDay(1));
+    cy.get(`tr.date-row[data-day="${dayKey}"]`).should('be.visible');
+    cy.contains('tr.reservation-row', 'Table Saw')
+      .find('td')
+      .first()
+      .invoke('text')
+      .should('match', /^\s*10:00\s?[AP]M\s–\s12:00\s?[AP]M\s*$/i);
+
+    cy.get('tr.date-row.today').should('contain', 'Today');
+  });
+
+  it('hides past reservations by default and snaps to a chosen date', () => {
+    const pastReservation = reservationFixture({
+      referenceNumber: 'PAST1',
+      resourceId: 2,
+      title: 'Past Person',
+      startDate: relativeIso(-1, 9, 0),
+      endDate: relativeIso(-1, 11, 0)
+    });
+    mountApp({
+      hash: 'list',
+      reservations: () => [...reservationFixtures(), pastReservation]
+    });
+
+    cy.contains('tr.reservation-row', 'Table Saw').should('be.visible');
+    cy.get('tbody').should('not.contain', 'Past Person');
+
+    const yesterdayKey = isoKeyForOffset(-1);
+    cy.intercept('GET', '**/api/reservations*', {
+      body: { reservations: [pastReservation] }
+    }).as('past');
+    cy.get('input[type="date"]').invoke('val', yesterdayKey).trigger('change');
+    cy.wait('@past').then((interception) => {
+      const params = new URL(interception.request.url).searchParams;
+      expect(params.get('start')).to.equal(`${yesterdayKey}T00:00:00`);
+    });
+    cy.contains('tr.date-row.today', 'Today').should('be.visible');
+    cy.contains('tr.reservation-row', 'Past Person').should('be.visible');
+
+    cy.contains('button', 'Today').click();
+    cy.get('input[type="date"]').should('have.value', isoKeyForOffset(0));
+  });
+
+  it('names placeholder-titled reservations after the reserved tool or area', () => {
+    mountApp({
+      hash: 'list',
+      reservations: () => [
+        reservationFixture({ referenceNumber: 'B1', resourceId: 1, title: 'Reservation' }),
+        reservationFixture({
+          referenceNumber: 'B2',
+          resourceId: 1,
+          userId: 'user-3',
+          title: 'Reservation',
+          startDate: localIso(futureDay(2), 10, 0),
+          endDate: localIso(futureDay(2), 12, 0)
+        }),
+        reservationFixture({
+          referenceNumber: 'B3',
+          resourceId: 2,
+          userId: 'user-3',
+          title: 'Reservation',
+          startDate: localIso(futureDay(2), 10, 0),
+          endDate: localIso(futureDay(2), 12, 0)
+        })
+      ]
+    });
+
+    cy.get('tr.reservation-row').eq(0).find('td').eq(3).should('have.text', 'Table Saw');
+    cy.get('tr.reservation-row')
+      .eq(1)
+      .find('td')
+      .eq(3)
+      .should('have.text', 'Woodshop (2 tools)');
+  });
+
+  it('snaps to a reservation in the list when clicking the calendar', () => {
+    mountApp({ hash: 'calendar' });
+
+    cy.contains('button.cal-event', 'Grace Hopper').click();
+    cy.location('hash').should('eq', '#list');
+    cy.get('input[type="date"]').should('have.value', isoKeyForDay(futureDay(2)));
+    cy.contains('tr.reservation-row', 'Grace Hopper').should('have.class', 'focused');
+    cy.contains('h2', 'Edit reservation').should('not.exist');
+  });
+
+  it('snaps to the hidden reservations when clicking the more link', () => {
+    const day = futureDay(1);
+    const bookings = [
+      [9, 10],
+      [10, 11],
+      [11, 12],
+      [12, 13],
+      [13, 14]
+    ].map(([start, end], index) =>
+      reservationFixture({
+        referenceNumber: `M${index}`,
+        resourceId: 1,
+        startDate: localIso(day, start, 0),
+        endDate: localIso(day, end, 0)
+      })
+    );
+    mountApp({ hash: 'calendar', reservations: () => bookings });
+
+    cy.contains('button', '+2 more reservations').click();
+    cy.location('hash').should('eq', '#list');
+    cy.get('input[type="date"]').should('have.value', isoKeyForDay(day));
+    cy.get('tr.reservation-row.focused')
+      .should('have.length', 1)
+      .and('contain', '12:00 PM – 1:00 PM');
+  });
+
+  it('keeps white calendar text readable over light area colours', () => {
+    mountApp({ hash: 'calendar' });
+
+    cy.contains('button.cal-event', 'Ada Lovelace')
+      .invoke('css', 'background-color')
+      .then((background) => {
+        expect(luminanceOf(background)).to.be.at.most(0.2);
+      });
+    cy.contains('button.cal-event', 'Grace Hopper')
+      .invoke('css', 'background-color')
+      .then((background) => {
+        expect(luminanceOf(background)).to.be.at.most(0.2);
+      });
+  });
+
+  it('shows tool colour status in the resources tab', () => {
+    mountApp({ hash: 'admin' });
+
+    cy.contains('tbody tr', 'Table Saw').contains('.status-label', 'Green');
+    cy.contains('tbody tr', 'Band Saw').find('.status-dot').should('have.class', 'dot-yellow');
+    cy.contains('tbody tr', 'Band Saw').contains('.status-label', 'Yellow');
+    cy.contains('tbody tr', 'Old Mill').contains('.status-label', 'Red');
+  });
+
+  it('links to Airtable instead of toggling tools in the resources tab', () => {
+    mountApp({ hash: 'admin' });
+
+    cy.contains('a.edit-tools-link', 'Edit tools in Airtable')
+      .should('have.attr', 'href', 'https://airtable.com/appTest/tblTools')
+      .and('have.attr', 'target', '_blank');
+    cy.get('tbody button').should('not.exist');
+    cy.contains('mark unavailable').should('not.exist');
+    cy.get('table thead th').should('have.length', 4);
+  });
+
+  it('supports back/forward navigation between tabs', () => {
+    mountApp({ hash: 'list' });
+
+    cy.contains('button', 'New reservation').click();
+    cy.location('hash').should('eq', '#new');
+    cy.go('back');
+    cy.location('hash').should('eq', '#list');
+    cy.contains('h2', 'Reservations').should('be.visible');
+    cy.go('forward');
+    cy.location('hash').should('eq', '#new');
+    cy.contains('h2', 'New reservation').should('be.visible');
   });
 
   it('filters tools, disables red-tagged tools, and shows hour budget', () => {
