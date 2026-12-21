@@ -88,14 +88,14 @@ Key sections:
 - `oidc/*` — OIDC client settings matching `protohaven_api/oidc_service`
 - `booked/*` — Booked API credentials, custom attribute IDs, and optional Booked reservation polling
 - `reservations/limits/*` — per-user limits
-- `email/*` — reminder/cancellation delivery (`console` or `smtp`; see [Email and SMTP setup](#email-and-smtp-setup))
+- `email/*` — reminder/cancellation delivery (`console` or `gmail`; see [Email setup (Gmail API)](#email-setup-gmail-api))
 - `airtable/*` — Airtable base/token/table/field mapping and refresh interval
 
 For production, set `AUTH_DEV_MODE=false` and configure `oidc/issuer`,
 `oidc/client_id`, `oidc/client_secret`, and `oidc/redirect_uri`. Add the same
 client/redirect URI to `~/protohaven_api/config.yaml` under `oidc/clients`.
 
-## Email and SMTP setup
+## Email setup (Gmail API)
 
 Outgoing mail (reservation reminders and cancellation notices) defaults to the
 `console` backend, which just logs the message to the application log:
@@ -104,68 +104,100 @@ Outgoing mail (reservation reminders and cancellation notices) defaults to the
 EMAIL to=member@example.org subject=Upcoming reservation: Woodshop body=...
 ```
 
-To deliver real email, switch to the `smtp` backend and point it at your mail
-relay. The settings live under `email/*` in `config.yaml` and are fed by these
-environment variables:
+To deliver real email, switch to the `gmail` backend. It sends through the Gmail
+API exactly the way `protohaven_api` does (see `send_email` in
+`~/protohaven_api/protohaven_api/integrations/comms.py` and
+`Connector.email`): a Google service account with domain-wide delegation
+impersonates the `From` address and calls `gmail.users.messages.send`. No SMTP
+host, password, or app password is involved.
+
+### Settings
 
 | Variable | `config.yaml` key | Default | Notes |
 | --- | --- | --- | --- |
-| `EMAIL_BACKEND` | `email/backend` | `console` | Set to `smtp` to send mail |
-| `EMAIL_FROM` | `email/from` | `reservations@protohaven.org` | Envelope `From`, must be a sender your relay allows |
-| `SMTP_HOST` | `email/smtp_host` | (empty) | Hostname of the SMTP relay |
-| `SMTP_PORT` | `email/smtp_port` | `587` | Use `587` (STARTTLS) or `25` (internal relay) |
-| `SMTP_USER` | `email/smtp_user` | (empty) | Leave empty for relays that don't require auth |
-| `SMTP_PASSWORD` | `email/smtp_password` | (empty) | Password or app-specific token |
-| `SMTP_TLS` | `email/smtp_tls` | `true` | Upgrades the connection with `STARTTLS` before auth/send |
+| `EMAIL_BACKEND` | `email/backend` | `console` | Set to `gmail` (alias `google`) to send via the Gmail API |
+| `EMAIL_FROM` | `email/from` | `reservations@protohaven.org` | Mailbox the service account impersonates; must be in the delegated Workspace domain |
+| `GMAIL_TOKEN_PATH` | `email/gmail/token_path` | `token.json` | Path to the service account JSON key |
+| `GMAIL_SCOPES` | `email/gmail/scopes` | `https://www.googleapis.com/auth/gmail.send` | Comma-separated; must be scopes granted for domain-wide delegation |
 
 Put the values in `.env.secret` next to `config.yaml`, or pass them as runtime
 environment variables (preferred in Docker, since `.env.secret` baked into an
 image is readable by anyone who can pull it):
 
 ```bash
-EMAIL_BACKEND=smtp
+EMAIL_BACKEND=gmail
 EMAIL_FROM=reservations@protohaven.org
-SMTP_HOST=smtp.example.org
-SMTP_PORT=587
-SMTP_USER=reservations@protohaven.org
-SMTP_PASSWORD=app-specific-password
-SMTP_TLS=true
+GMAIL_TOKEN_PATH=/app/token.json
+GMAIL_SCOPES=https://www.googleapis.com/auth/gmail.send
 ```
 
-With Docker Compose, add the same keys to the `environment:` block of the
-`reservations` service in `compose.yaml`.
+### Prerequisites
 
-Notes and troubleshooting:
+The reservations service can reuse the same service account key that
+`protohaven_api` already uses (`google/token_path` / `token.json` there). To set
+it up from scratch:
 
-- Only implicit-TLS (`SMTPS` on port 465) is **not** supported. The client always
-  opens a plaintext connection and optionally issues `STARTTLS`, so use port
-  `587` with `SMTP_TLS=true`, or `SMTP_TLS=false` for a trusted internal relay.
-- Keep `SMTP_USER` empty if your relay authenticates by IP or network; a wrong
-  username makes the `AUTH` step fail and no mail is sent.
-- `EMAIL_FROM` must be an address the relay is willing to send as, otherwise
-  messages are rejected or silently dropped by the relay.
-- Changes to `config.yaml` or environment variables are read at startup, so
-  restart the service after editing them.
-- Reminder and cancellation mail are gated separately by
-  `REMINDERS_ENABLED`/`REMINDER_HOURS_BEFORE` and
-  `CANCELLATION_EMAIL_ENABLED`/`CANCELLATION_INCLUDE_ADMINS`/
-  `CANCELLATION_ADMIN_EMAILS`; enable those too if you want mail to go out.
+1. Enable the **Gmail API** in a Google Cloud project and create a service
+   account with a JSON key.
+2. In the Google Admin console, grant that service account's client ID
+   domain-wide delegation for `https://www.googleapis.com/auth/gmail.send` at
+   <https://admin.google.com/ac/owl/domainwidedelegation>.
+3. Make sure `EMAIL_FROM` is a user in the delegated Workspace domain, since the
+   service account sends *as* that user.
+4. Make the key file readable by the process running the service.
 
-To verify delivery, set the SMTP values, restart, and watch the logs for
-`Sent email '...' to ...`.
+Delegation is scope-restricted: this service only requests `gmail.send`, because
+that is all that is typically granted. Asking for `protohaven_api`'s broader
+`google/scopes` (Drive, Calendar, Sheets) will fail with `unauthorized_client`
+unless those scopes are also delegated.
 
-Failure handling differs by message type:
+With Docker Compose, bind-mount the key read-only and point `GMAIL_TOKEN_PATH` at
+it (mounting beats baking the key into an image):
 
-- Reminders are sent by the background scheduler, which catches the error, logs
-  a traceback (`Reservation reminder sweep failed`), and retries that reservation
-  on the next sweep (every 60s). A reservation is only marked reminded after a
-  successful send.
-- Cancellation notices are sent inline while handling the cancel request and are
-  not wrapped in a `try`, so a broken SMTP configuration surfaces as a 500 on
-  `DELETE /Reservations/<ref>` and on the UI cancel action. The reservation is
-  already deleted by then, so the cancel still takes effect — but if you don't
-  want mail errors to reach users, set `CANCELLATION_EMAIL_ENABLED=false` until
-  the relay is working.
+```yaml
+    environment:
+      EMAIL_BACKEND: gmail
+      EMAIL_FROM: reservations@protohaven.org
+      GMAIL_TOKEN_PATH: /app/token.json
+    volumes:
+      - /path/to/token.json:/app/token.json:ro
+```
+
+For `docker run`, the equivalent is `-v /path/to/token.json:/app/token.json:ro`.
+
+### Staging and QA
+
+Set `EMAIL_OVERRIDE=someone@protohaven.org` to redirect every outgoing message to
+a single address instead of the real recipients, matching `protohaven_api`'s
+behavior.
+
+### Verifying delivery
+
+Set the values above, restart the service (config and env are read at startup),
+and watch the logs for `Sent email '...' to ...`. Failures log
+`Failed to send email to <address>: <error>` and are swallowed, so mail problems
+never break a reservation:
+
+- Reminders are sent by the background scheduler; a failed send leaves the
+  reservation unmarked, so it is retried on the next sweep (every 60s).
+- Cancellation notices are sent inline while handling the cancel request; if
+  sending fails, the cancellation still succeeds and only the mail is lost.
+
+Reminders and cancellations are also gated separately by
+`REMINDERS_ENABLED`/`REMINDER_HOURS_BEFORE` and
+`CANCELLATION_EMAIL_ENABLED`/`CANCELLATION_INCLUDE_ADMINS`/
+`CANCELLATION_ADMIN_EMAILS`; enable those too if you want mail to go out.
+
+Common errors:
+
+- `unauthorized_client` — domain-wide delegation isn't configured for the service
+  account's client ID, or `GMAIL_SCOPES` requests a scope that wasn't delegated.
+- `Delegation denied for <email>` — `EMAIL_FROM` isn't a user in the delegated
+  Workspace domain.
+- `FileNotFoundError` / `No such file or directory: 'token.json'` —
+  `GMAIL_TOKEN_PATH` is wrong or the key file isn't mounted into the container.
+- `invalid_grant` — the service account key was deleted or has expired; download
+  a fresh JSON key.
 
 ## Booked API compatibility
 

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import logging
-import smtplib
+import os
 from datetime import datetime, timedelta, timezone
-from email.message import EmailMessage
 
 from .config import as_bool, as_csv, get_config
 from .db import list_upcoming_reservations, mark_reminder_sent, parse_dt
+from .gmail import send_via_gmail_api
 
 log = logging.getLogger(__name__)
 UTC = timezone.utc
@@ -19,29 +19,17 @@ def _fmt_time(value: str | None) -> str:
 
 
 def send_email(to: str, subject: str, body: str) -> bool:
+    """Send mail via the configured backend (`console` or `gmail`)."""
     to = to.strip()
     if not to:
         return False
+    # QA/staging redirect, matching protohaven_api's EMAIL_OVERRIDE behavior.
+    override = (os.environ.get("EMAIL_OVERRIDE") or "").strip()
+    if override:
+        to = override
     backend = str(get_config("email/backend", "console")).lower()
-    if backend == "smtp":
-        msg = EmailMessage()
-        msg["Subject"] = subject
-        msg["From"] = get_config("email/from", "reservations@protohaven.org")
-        msg["To"] = to
-        msg.set_content(body)
-        host = get_config("email/smtp_host")
-        port = int(get_config("email/smtp_port", 587))
-        user = get_config("email/smtp_user")
-        password = get_config("email/smtp_password")
-        use_tls = as_bool(get_config("email/smtp_tls"), default=True)
-        with smtplib.SMTP(host, port, timeout=15) as smtp:
-            if use_tls:
-                smtp.starttls()
-            if user:
-                smtp.login(user, password or "")
-            smtp.send_message(msg)
-        log.info("Sent email '%s' to %s", subject, to)
-        return True
+    if backend in ("gmail", "google"):
+        return send_via_gmail_api(subject, body, to)
     # console/logging backend
     log.info("EMAIL to=%s subject=%s body=%s", to, subject, body)
     return True

@@ -4,4 +4,6 @@ requests>=2.31
 PyJWT>=2.8
 cryptography>=42.0
 waitress>=3.0
+google-auth>=2.0
+google-api-python-client>=2.100
 pytest>=8.0
