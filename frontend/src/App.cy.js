@@ -1971,9 +1971,10 @@ describe('reservations app', () => {
     mountApp({ hash: 'calendar' });
     openNewReservationModal();
 
-    // Areas sit at the bottom of the tool menu, below every tool row.
-    cy.get('.area-option').should('have.length', 2);
-    cy.get('.area-option').last().should('contain', 'Woodshop');
+    // Areas sit at the bottom of the tool menu, below every tool row. Metal
+    // holds only Old Mill, so it is left out of the area shortcuts.
+    cy.get('.area-option').should('have.length', 1).and('contain', 'Woodshop');
+    cy.get('.area-option').should('not.contain', 'Metal');
     cy.contains('.area-option', 'Woodshop')
       .find('.area-option-tools')
       .should('contain', 'Table Saw')
@@ -2633,8 +2634,10 @@ describe('reservations app', () => {
     mountApp({ hash: 'calendar', resources, areas });
     openNewReservationModal();
 
-    // Every area is offered at the bottom of the menu, with the tools it holds.
-    cy.get('.area-option').should('have.length', 3);
+    // Every area holding more than one tool is offered at the bottom of the
+    // menu, with the tools it holds.
+    cy.get('.area-option').should('have.length', 2);
+    cy.get('.area-option').should('not.contain', 'Metal');
     cy.contains('.area-option', 'Forge')
       .find('.area-option-tools')
       .should('contain', 'Forge')

@@ -14,9 +14,10 @@ Scheduler-compatible API for `api.protohaven.org`.
 The booking form picks tools from one filterable list. Each row carries the
 tool's photo, colour state and `Status Message`, with the checkbox in the row
 (tutorial and maintenance-history links live in the photo lightbox and the
-Tools tab instead). Every area is listed at the bottom of the same menu: typing
+Tools tab instead). Areas are listed at the bottom of the same menu: typing
 an area name narrows the menu to it, and clicking it ticks all of that area's
-reservable tools.
+reservable tools. Areas that hold only a single tool are left out, since that
+tool is already right there in the list.
 
 Below the date/time fields, a slim Gantt-style timeline plots the existing
 reservations of the selected tools against vertical start and end anchors for

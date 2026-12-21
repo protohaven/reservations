@@ -532,7 +532,8 @@
 
   // Areas listed at the bottom of the tool picker's menu: every area, or the
   // ones whose name matches the filter, each with the reservable tools that
-  // clicking it would tick.
+  // clicking it would tick. Areas holding a single tool are left out, since
+  // ticking that tool from the list above is just as quick.
   function areaOptionsFor(list, query, selectedIds) {
     const q = String(query || '').trim().toLowerCase();
     const selected = new Set(selectedIds || []);
@@ -541,12 +542,18 @@
         const resources = (area.resources || []).filter((r) => Number(r.statusId) === 1);
         return {
           name: String(area.name || ''),
+          toolCount: (area.resources || []).length,
           resources,
           selected:
             resources.length > 0 && resources.every((r) => selected.has(String(r.resourceId)))
         };
       })
-      .filter((area) => area.name && (!q || area.name.toLowerCase().includes(q)))
+      .filter(
+        (area) =>
+          area.name &&
+          area.toolCount > 1 &&
+          (!q || area.name.toLowerCase().includes(q))
+      )
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
