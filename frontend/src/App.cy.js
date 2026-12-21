@@ -1062,7 +1062,7 @@ describe('reservations app', () => {
       expect(toolNames($cells)).to.deep.equal(['Band Saw', 'Old Mill', 'Planer', 'Table Saw']);
     });
 
-    cy.get('#resource-sort').select('area').should('have.value', 'area');
+    cy.get('#resource-sort').select('area:asc').should('have.value', 'area:asc');
     // Sorting by area drops the Area column and groups rows under area headers.
     cy.get('table thead th').should('have.length', 3).then(($heads) => {
       expect(toolNames($heads)).to.deep.equal(['Name', 'Tool code', 'Status']);
@@ -1083,13 +1083,79 @@ describe('reservations app', () => {
       expect(toolNames($rows.map((_, row) => row.cells[1]))).to.deep.equal(['OM1', 'BS1', 'PL1', 'TS1']);
     });
 
-    cy.get('#resource-sort').select('state').should('have.value', 'state');
+    cy.get('#resource-sort').select('state:asc').should('have.value', 'state:asc');
     cy.get('table thead th').should('have.length', 4);
     cy.get('table tbody tr.area-section-row').should('not.exist');
     cy.get('table tbody tr td:first-child').should(($cells) => {
       // Red, then Yellow, then Green, alphabetically within each state.
       expect(toolNames($cells)).to.deep.equal(['Old Mill', 'Band Saw', 'Planer', 'Table Saw']);
     });
+  });
+
+  it('sorts the tools table by clicking its column headers', () => {
+    mountApp({ hash: 'resources' });
+
+    const firstCells = ($cells) => [...$cells].map((cell) => cell.textContent.trim());
+
+    // The sort select offers ascending and descending options, labelled to
+    // match the table headers.
+    cy.get('#resource-sort option').should(($options) => {
+      expect([...$options].map((option) => option.textContent.trim())).to.deep.equal([
+        'Name (A–Z)',
+        'Name (Z–A)',
+        'Area (A–Z)',
+        'Area (Z–A)',
+        'Status (Red first)',
+        'Status (Green first)',
+        'Tool code (A–Z)',
+        'Tool code (Z–A)'
+      ]);
+    });
+
+    cy.contains('table thead button', 'Tool code').click();
+    cy.get('#resource-sort').should('have.value', 'code:asc');
+    cy.get('table tbody tr td:first-child').should(($cells) => {
+      // BS1 (Band Saw), OM1 (Old Mill), PL1 (Planer), TS1 (Table Saw).
+      expect(firstCells($cells)).to.deep.equal(['Band Saw', 'Old Mill', 'Planer', 'Table Saw']);
+    });
+    cy.contains('table thead th', 'Tool code')
+      .should('have.attr', 'aria-sort', 'ascending')
+      .find('button.sort-header')
+      .should('have.class', 'asc');
+
+    // Clicking the active header again flips it to descending with a down chevron.
+    cy.contains('table thead button', 'Tool code').click();
+    cy.get('#resource-sort').should('have.value', 'code:desc');
+    cy.contains('table thead th', 'Tool code')
+      .should('have.attr', 'aria-sort', 'descending')
+      .find('button.sort-header')
+      .should('have.class', 'desc')
+      .and('not.have.class', 'asc');
+    cy.get('table tbody tr td:first-child').should(($cells) => {
+      expect(firstCells($cells)).to.deep.equal(['Table Saw', 'Planer', 'Old Mill', 'Band Saw']);
+    });
+
+    cy.contains('table thead button', 'Status').click();
+    cy.get('#resource-sort').should('have.value', 'state:asc');
+    cy.get('table tbody tr td:first-child').should(($cells) => {
+      expect(firstCells($cells)).to.deep.equal(['Old Mill', 'Band Saw', 'Planer', 'Table Saw']);
+    });
+
+    cy.get('#resource-sort').select('state:desc').should('have.value', 'state:desc');
+    cy.get('table tbody tr td:first-child').should(($cells) => {
+      expect(firstCells($cells)).to.deep.equal(['Table Saw', 'Planer', 'Band Saw', 'Old Mill']);
+    });
+
+    cy.contains('table thead button', 'Name').click();
+    cy.get('#resource-sort').should('have.value', 'name:asc');
+    cy.get('table tbody tr td:first-child').should(($cells) => {
+      expect(firstCells($cells)).to.deep.equal(['Band Saw', 'Old Mill', 'Planer', 'Table Saw']);
+    });
+
+    cy.contains('table thead button', 'Area').click();
+    cy.get('#resource-sort').should('have.value', 'area:asc');
+    cy.get('table thead th').should('have.length', 3);
+    cy.get('table tbody tr.area-section-row th').should('have.length', 2);
   });
 
   it('links to Airtable instead of toggling tools in the resources tab', () => {

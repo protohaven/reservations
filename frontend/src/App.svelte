@@ -18,6 +18,7 @@
 
   let resources = [];
   let resourceSort = 'name';
+  let resourceSortDir = 'asc';
   // Reservations are fetched per month/list window, so flag the fetch and the
   // recompute it triggers instead of leaving the calendar silently stale.
   let reservationsLoading = false;
@@ -298,12 +299,37 @@
     return [...items].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
   }
 
+  function sortResourcesByCode(items) {
+    return [...items].sort((a, b) => {
+      const diff = String(a.toolCode || '').localeCompare(String(b.toolCode || ''));
+      if (diff !== 0) return diff;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+  }
+
   // Resources tab state order: broken tools first, then degraded, then usable.
   const RESOURCE_STATE_ORDER = ['red', 'yellow', 'green'];
 
   function resourceStateRank(resource) {
     const rank = RESOURCE_STATE_ORDER.indexOf(statusName(resource).toLowerCase());
     return rank === -1 ? RESOURCE_STATE_ORDER.length : rank;
+  }
+
+  // Clicking the active column flips its direction; a new column starts
+  // ascending.
+  function setResourceSort(column) {
+    if (resourceSort === column) {
+      resourceSortDir = resourceSortDir === 'asc' ? 'desc' : 'asc';
+    } else {
+      resourceSort = column;
+      resourceSortDir = 'asc';
+    }
+  }
+
+  function applySortChoice(event) {
+    const [column, dir] = String(event.currentTarget.value || '').split(':');
+    resourceSort = column || 'name';
+    resourceSortDir = dir === 'desc' ? 'desc' : 'asc';
   }
 
   function groupResourcesByArea(items) {
@@ -567,12 +593,17 @@
     return cells;
   }
 
-  $: sortedResources =
-    resourceSort === 'state'
-      ? sortResourcesByState(resources)
-      : resourceSort === 'area'
-        ? sortResourcesByArea(resources)
-        : sortToolsByName(resources);
+  $: sortedResources = (() => {
+    const ascending =
+      resourceSort === 'state'
+        ? sortResourcesByState(resources)
+        : resourceSort === 'area'
+          ? sortResourcesByArea(resources)
+          : resourceSort === 'code'
+            ? sortResourcesByCode(resources)
+            : sortToolsByName(resources);
+    return resourceSortDir === 'desc' ? [...ascending].reverse() : ascending;
+  })();
   $: toolFilterOptions = sortToolsByName(resources);
   // "Sort by area" groups the tools table under area section headers instead
   // of repeating the area in its own column.
@@ -1761,10 +1792,20 @@
           <h2 class="h4 mb-0">Tools</h2>
           <div class="d-flex flex-wrap align-items-center gap-2 gap-sm-3">
             <label class="form-label mb-0 small" for="resource-sort">Sort by</label>
-            <select id="resource-sort" class="form-select form-select-sm resource-sort" bind:value={resourceSort}>
-              <option value="name">Name (A–Z)</option>
-              <option value="area">Area</option>
-              <option value="state">Tool state</option>
+            <select
+              id="resource-sort"
+              class="form-select form-select-sm resource-sort"
+              value={`${resourceSort}:${resourceSortDir}`}
+              on:change={applySortChoice}
+            >
+              <option value="name:asc">Name (A–Z)</option>
+              <option value="name:desc">Name (Z–A)</option>
+              <option value="area:asc">Area (A–Z)</option>
+              <option value="area:desc">Area (Z–A)</option>
+              <option value="state:asc">Status (Red first)</option>
+              <option value="state:desc">Status (Green first)</option>
+              <option value="code:asc">Tool code (A–Z)</option>
+              <option value="code:desc">Tool code (Z–A)</option>
             </select>
             <span class="text-muted">{resources.length} tool(s)</span>
           </div>
@@ -1777,10 +1818,20 @@
           <table class="table table-hover align-middle">
             <thead>
               <tr>
-                <th>Name</th>
-                {#if !groupedByArea}<th>Area</th>{/if}
-                <th>Tool code</th>
-                <th>Status</th>
+                <th aria-sort={resourceSort === 'name' ? (resourceSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}>
+                  <button type="button" class="sort-header" class:active={resourceSort === 'name'} class:asc={resourceSort === 'name' && resourceSortDir === 'asc'} class:desc={resourceSort === 'name' && resourceSortDir === 'desc'} title="Sort by name" on:click={() => setResourceSort('name')}>Name</button>
+                </th>
+                {#if !groupedByArea}
+                  <th aria-sort={resourceSort === 'area' ? (resourceSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}>
+                    <button type="button" class="sort-header" class:active={resourceSort === 'area'} class:asc={resourceSort === 'area' && resourceSortDir === 'asc'} class:desc={resourceSort === 'area' && resourceSortDir === 'desc'} title="Sort by area" on:click={() => setResourceSort('area')}>Area</button>
+                  </th>
+                {/if}
+                <th aria-sort={resourceSort === 'code' ? (resourceSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}>
+                  <button type="button" class="sort-header" class:active={resourceSort === 'code'} class:asc={resourceSort === 'code' && resourceSortDir === 'asc'} class:desc={resourceSort === 'code' && resourceSortDir === 'desc'} title="Sort by tool code" on:click={() => setResourceSort('code')}>Tool code</button>
+                </th>
+                <th aria-sort={resourceSort === 'state' ? (resourceSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}>
+                  <button type="button" class="sort-header" class:active={resourceSort === 'state'} class:asc={resourceSort === 'state' && resourceSortDir === 'asc'} class:desc={resourceSort === 'state' && resourceSortDir === 'desc'} title="Sort by status" on:click={() => setResourceSort('state')}>Status</button>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -1823,7 +1874,21 @@
 {/if}
 
 <style>
-  .resource-sort { width: 10rem; }
+  .resource-sort { width: 12.5rem; }
+  .sort-header {
+    border: 0;
+    background: none;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .sort-header:hover,
+  .sort-header:focus-visible { color: #0b5c72; }
+  .sort-header.asc::after { content: ' \25B2'; font-size: 0.7em; }
+  .sort-header.desc::after { content: ' \25BC'; font-size: 0.7em; }
   .area-section-row th {
     background: #f1f6f8;
     color: #0b5c72;
