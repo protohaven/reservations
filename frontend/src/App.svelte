@@ -2326,9 +2326,21 @@
     border-radius: 0.375rem;
   }
   .photo-lightbox-name { color: #fff; }
-  .photo-lightbox-link { color: #cfe9f2; font-weight: 600; }
-  .photo-lightbox-link:hover,
-  .photo-lightbox-link:focus-visible { color: #fff; }
+  .photo-lightbox .photo-lightbox-link {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.6);
+    border-radius: 999px;
+    padding: 0.2rem 0.65rem;
+    font-weight: 600;
+    text-decoration: underline;
+  }
+  .photo-lightbox .photo-lightbox-link:hover,
+  .photo-lightbox .photo-lightbox-link:focus-visible {
+    color: #0b5c72;
+    background: #fff;
+    border-color: #fff;
+  }
   .selected-tool-status {
     color: #6c757d;
     font-size: 0.85rem;

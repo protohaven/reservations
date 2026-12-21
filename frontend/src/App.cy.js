@@ -899,7 +899,8 @@ describe('reservations app', () => {
     cy.contains('.photo-lightbox-name', 'Table Saw').should('be.visible');
     cy.get('.photo-lightbox a.tutorial-link')
       .should('have.attr', 'href', 'https://learn.example.org/table-saw')
-      .and('have.attr', 'target', '_blank');
+      .and('have.attr', 'target', '_blank')
+      .and('have.css', 'color', 'rgb(255, 255, 255)');
     // Table Saw has no maintenance history link in the fixtures.
     cy.get('.photo-lightbox a.history-link').should('not.exist');
 
@@ -916,11 +917,9 @@ describe('reservations app', () => {
       'href',
       'https://learn.example.org/band-saw'
     );
-    cy.get('.photo-lightbox a.history-link').should(
-      'have.attr',
-      'href',
-      'https://example.com/history/band-saw'
-    );
+    cy.get('.photo-lightbox a.history-link')
+      .should('have.attr', 'href', 'https://example.com/history/band-saw')
+      .and('have.css', 'color', 'rgb(255, 255, 255)');
 
     // Clicking outside the photo closes it too.
     cy.get('.photo-lightbox').click('topLeft');
