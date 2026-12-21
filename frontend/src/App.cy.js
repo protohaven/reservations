@@ -1081,9 +1081,51 @@ describe('reservations app', () => {
     cy.contains('a.edit-tools-link', 'Edit tools in Airtable')
       .should('have.attr', 'href', 'https://airtable.com/appTest/tblTools')
       .and('have.attr', 'target', '_blank');
-    cy.get('tbody button').should('not.exist');
+    cy.get('tbody button:not(.tool-filter-link)').should('not.exist');
     cy.contains('mark unavailable').should('not.exist');
     cy.get('table thead th').should('have.length', 4);
+  });
+
+  it('filters reservations by tool from the top-level tool filter', () => {
+    mountApp({ hash: 'list' });
+
+    cy.contains('button', 'Filter by tool').click();
+    cy.get('.tool-filter-menu input[value="1"]').check();
+    cy.get('.tool-chip').should('have.length', 1).and('contain', 'Table Saw');
+    cy.contains('tr.reservation-row', 'Table Saw').should('be.visible');
+    cy.get('tbody').should('not.contain', 'Planer');
+    cy.get('tbody').should('not.contain', 'Band Saw');
+
+    // Adding a second tool union-filters both.
+    cy.get('.tool-filter-menu input[value="3"]').check();
+    cy.get('.tool-chip').should('have.length', 2);
+    cy.contains('tr.reservation-row', 'Band Saw').should('be.visible');
+
+    // The filter also narrows the calendar.
+    cy.contains('button.nav-link', 'Calendar').click();
+    cy.contains('button.cal-event', 'Ada Lovelace').should('be.visible');
+    cy.contains('button.cal-event', 'Grace Hopper').should('be.visible');
+    cy.get('.tool-chip').eq(1).find('button').click();
+    cy.contains('button.cal-event', 'Grace Hopper').should('not.exist');
+
+    cy.contains('button', 'Clear').click();
+    cy.get('.tool-chip').should('have.length', 0);
+    cy.contains('button.cal-event', 'Grace Hopper').should('be.visible');
+  });
+
+  it('filters reservations by clicking a tool in the Tools tab', () => {
+    mountApp({ hash: 'resources' });
+
+    cy.get('tbody').find('button.tool-filter-link').should('have.length', 4);
+    cy.contains('tbody tr', 'Band Saw').find('button.tool-filter-link').click();
+
+    cy.location('hash').should('eq', '#list');
+    cy.get('.nav-tabs .nav-link.active').should('contain', 'Reservations');
+    cy.get('.tool-chip').should('have.length', 1).and('contain', 'Band Saw');
+    cy.contains('tr.reservation-row', 'Band Saw').should('be.visible');
+    cy.get('tbody').should('not.contain', 'Table Saw');
+    cy.contains('header button', 'Filter by tool').click();
+    cy.get('.tool-filter-menu input[value="3"]').should('be.checked');
   });
 
   it('supports back/forward navigation between tabs', () => {
@@ -1100,11 +1142,11 @@ describe('reservations app', () => {
     cy.get('.calendar-grid').should('be.visible');
   });
 
-  it('shows the Resources tab to everyone at #resources', () => {
+  it('shows the Tools tab to everyone at #resources', () => {
     mountApp({ hash: 'resources', admin: false });
 
     cy.location('hash').should('eq', '#resources');
-    cy.get('.nav-tabs .nav-link.active').should('contain', 'Resources');
+    cy.get('.nav-tabs .nav-link.active').should('contain', 'Tools');
     cy.contains('tbody tr', 'Table Saw').should('be.visible');
   });
 
@@ -1487,7 +1529,7 @@ describe('reservations app', () => {
     expectNoPageOverflow();
     cy.contains('button.nav-link', 'Reservations').click();
     expectNoPageOverflow();
-    cy.contains('button.nav-link', 'Resources').click();
+    cy.contains('button.nav-link', 'Tools').click();
     expectNoPageOverflow();
     cy.contains('button.nav-link', 'Calendar').click();
     expectNoPageOverflow();
@@ -1594,7 +1636,7 @@ describe('reservations app', () => {
     cy.location('hash').should('eq', '#calendar');
     cy.contains('button', 'Reservations').click();
     cy.location('hash').should('eq', '#list');
-    cy.contains('button', 'Resources').click();
+    cy.contains('button', 'Tools').click();
     cy.location('hash').should('eq', '#resources');
     cy.contains('button', 'Calendar').click();
     cy.location('hash').should('eq', '#calendar');

@@ -27,6 +27,9 @@
   // Global area filter: empty means every area is shown.
   let areaFilter = [];
   let areaMenuOpen = false;
+  // Global tool filter: empty means reservations for every tool are shown.
+  let toolFilterIds = [];
+  let toolMenuOpen = false;
   let limitSummary = null;
   // Title, description and the limits/usage summary stay tucked away behind
   // the "More" chevron so the booking form stays compact.
@@ -560,6 +563,7 @@
       : resourceSort === 'area'
         ? sortResourcesByArea(resources)
         : sortToolsByName(resources);
+  $: toolFilterOptions = sortToolsByName(resources);
   // Follow the form's date (default, edited reservation, typed input) so the
   // embedded picker always opens on the selected month.
   $: if (form.date && form.date !== pickerSyncedDate) {
@@ -574,9 +578,11 @@
   // Kept reactive so the highlighted interval follows the form's dates.
   $: pickerInterval = pickerRange(form.date, form.endDate, form.multiDay);
   $: todayKey = isoDate(new Date());
-  $: visibleReservations = areaFilter.length
-    ? reservations.filter((r) => areaFilter.includes(reservationArea(r)))
-    : reservations;
+  $: visibleReservations = reservations.filter((r) => {
+    if (areaFilter.length && !areaFilter.includes(reservationArea(r))) return false;
+    if (toolFilterIds.length && !toolFilterIds.includes(reservationToolId(r))) return false;
+    return true;
+  });
   // Clustering every reservation into the month grid is the expensive part of
   // painting the calendar, so keep the computed cells per month until the list
   // they were built from changes.
@@ -862,6 +868,15 @@
     return String(reservation?.resource?.area || reservation?.resourceArea || '').trim();
   }
 
+  function reservationToolId(reservation) {
+    return String(reservation?.resourceId ?? reservation?.resource?.resourceId ?? '');
+  }
+
+  function toolNameById(id) {
+    const match = resources.find((r) => String(r.resourceId) === String(id));
+    return match ? String(match.name || id) : String(id);
+  }
+
   function toggleAreaFilter(name, checked) {
     if (!name) return;
     if (checked) {
@@ -871,8 +886,32 @@
     }
   }
 
-  function clearAreaFilter() {
+  function toggleToolFilter(id, checked) {
+    if (!id) return;
+    if (checked) {
+      if (!toolFilterIds.includes(id)) toolFilterIds = [...toolFilterIds, id];
+    } else {
+      toolFilterIds = toolFilterIds.filter((toolId) => toolId !== id);
+    }
+  }
+
+  function clearFilters() {
     areaFilter = [];
+    toolFilterIds = [];
+  }
+
+  // Clicking a tool in the Tools tab narrows the reservations to that tool and
+  // opens the Reservations list.
+  async function showToolReservations(resource) {
+    const id = String(resource?.resourceId ?? '');
+    if (id) toolFilterIds = [id];
+    areaFilter = [];
+    listFocusRef = '';
+    if (tab === 'list') {
+      await loadReservations();
+    } else {
+      await setTab('list');
+    }
   }
 
   function reservationBelongsToMe(reservation) {
@@ -1096,10 +1135,11 @@
   }
 
   function handleWindowClick(event) {
-    if (!areaMenuOpen) return;
+    if (!areaMenuOpen && !toolMenuOpen) return;
     const target = event.target;
     if (target && typeof target.closest === 'function' && target.closest('.area-filter')) return;
     areaMenuOpen = false;
+    toolMenuOpen = false;
   }
 
   onMount(() => {
@@ -1187,9 +1227,44 @@
           <button
             type="button"
             class="btn btn-sm btn-outline-secondary dropdown-toggle"
+            aria-expanded={toolMenuOpen}
+            aria-haspopup="true"
+            on:click={() => {
+              toolMenuOpen = !toolMenuOpen;
+              areaMenuOpen = false;
+            }}
+          >
+            Filter by tool
+          </button>
+          {#if toolMenuOpen}
+            <ul class="dropdown-menu show area-filter-menu tool-filter-menu">
+              {#each toolFilterOptions as r (r.resourceId)}
+                <li>
+                  <label class="dropdown-item d-flex align-items-center gap-2 mb-0">
+                    <input
+                      class="form-check-input"
+                      type="checkbox"
+                      value={String(r.resourceId)}
+                      checked={toolFilterIds.includes(String(r.resourceId))}
+                      on:change={(e) => toggleToolFilter(String(r.resourceId), e.currentTarget.checked)}
+                    />
+                    <span>{r.name}</span>
+                  </label>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+        <div class="dropdown">
+          <button
+            type="button"
+            class="btn btn-sm btn-outline-secondary dropdown-toggle"
             aria-expanded={areaMenuOpen}
             aria-haspopup="true"
-            on:click={() => (areaMenuOpen = !areaMenuOpen)}
+            on:click={() => {
+              areaMenuOpen = !areaMenuOpen;
+              toolMenuOpen = false;
+            }}
           >
             Filter by area
           </button>
@@ -1223,8 +1298,19 @@
             >×</button>
           </span>
         {/each}
-        {#if areaFilter.length}
-          <button type="button" class="btn btn-link btn-sm p-0" on:click={clearAreaFilter}>Clear</button>
+        {#each toolFilterIds as id (id)}
+          <span class="badge rounded-pill area-chip tool-chip d-inline-flex align-items-center gap-1">
+            {toolNameById(id)}
+            <button
+              type="button"
+              class="chip-remove"
+              aria-label={`Remove ${toolNameById(id)} filter`}
+              on:click={() => toggleToolFilter(id, false)}
+            >×</button>
+          </span>
+        {/each}
+        {#if areaFilter.length || toolFilterIds.length}
+          <button type="button" class="btn btn-link btn-sm p-0" on:click={clearFilters}>Clear</button>
         {/if}
         <button class="btn btn-outline-secondary" on:click={logout}>Sign out</button>
       </div>
@@ -1234,7 +1320,7 @@
       <ul class="nav nav-tabs flex-grow-1">
         <li class="nav-item"><button class="nav-link" class:active={tab === 'calendar'} on:click={() => setTab('calendar')}>Calendar</button></li>
         <li class="nav-item"><button class="nav-link" class:active={tab === 'list'} on:click={() => setTab('list')}>Reservations</button></li>
-        <li class="nav-item"><button class="nav-link" class:active={tab === 'resources'} on:click={() => setTab('resources')}>Resources</button></li>
+        <li class="nav-item"><button class="nav-link" class:active={tab === 'resources'} on:click={() => setTab('resources')}>Tools</button></li>
       </ul>
       <button class="btn btn-primary new-reservation-button ms-auto" on:click={() => openNewReservation()}>New Reservation</button>
     </div>
@@ -1656,7 +1742,7 @@
     {#if tab === 'resources'}
       <section class="card shadow-sm p-3">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
-          <h2 class="h4 mb-0">Resources</h2>
+          <h2 class="h4 mb-0">Tools</h2>
           <div class="d-flex flex-wrap align-items-center gap-2 gap-sm-3">
             <label class="form-label mb-0 small" for="resource-sort">Sort by</label>
             <select id="resource-sort" class="form-select form-select-sm resource-sort" bind:value={resourceSort}>
@@ -1664,7 +1750,7 @@
               <option value="area">Area</option>
               <option value="state">Tool state</option>
             </select>
-            <span class="text-muted">{resources.length} resource(s)</span>
+            <span class="text-muted">{resources.length} tool(s)</span>
           </div>
         </div>
         <p class="text-muted small mb-3">
@@ -1684,7 +1770,14 @@
             <tbody>
               {#each sortedResources as r}
                 <tr>
-                  <td>{r.name}</td>
+                  <td>
+                    <button
+                      type="button"
+                      class="tool-filter-link"
+                      title={`Show reservations for ${r.name}`}
+                      on:click={() => showToolReservations(r)}
+                    >{r.name}</button>
+                  </td>
                   <td>{r.area || ''}</td>
                   <td>{r.toolCode || ''}</td>
                   <td>
@@ -1705,6 +1798,18 @@
 
 <style>
   .resource-sort { width: 10rem; }
+  .tool-filter-link {
+    border: 0;
+    background: none;
+    padding: 0;
+    color: #0b5c72;
+    text-decoration: underline;
+    text-align: left;
+    cursor: pointer;
+  }
+  .tool-filter-link:hover,
+  .tool-filter-link:focus-visible { color: #063a4a; }
+  .tool-filter-menu { min-width: 14rem; }
   .tool-link {
     border: 0;
     background: none;
