@@ -18,6 +18,7 @@
 
   let resources = [];
   let resourceSort = 'name';
+  let resourceSortDir = 'asc';
   // Reservations are fetched per month/list window, so flag the fetch and the
   // recompute it triggers instead of leaving the calendar silently stale.
   let reservationsLoading = false;
@@ -27,6 +28,9 @@
   // Global area filter: empty means every area is shown.
   let areaFilter = [];
   let areaMenuOpen = false;
+  // Global tool filter: empty means reservations for every tool are shown.
+  let toolFilterIds = [];
+  let toolMenuOpen = false;
   let limitSummary = null;
   // Title, description and the limits/usage summary stay tucked away behind
   // the "More" chevron so the booking form stays compact.
@@ -295,12 +299,47 @@
     return [...items].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
   }
 
+  function sortResourcesByCode(items) {
+    return [...items].sort((a, b) => {
+      const diff = String(a.toolCode || '').localeCompare(String(b.toolCode || ''));
+      if (diff !== 0) return diff;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+  }
+
   // Resources tab state order: broken tools first, then degraded, then usable.
   const RESOURCE_STATE_ORDER = ['red', 'yellow', 'green'];
 
   function resourceStateRank(resource) {
     const rank = RESOURCE_STATE_ORDER.indexOf(statusName(resource).toLowerCase());
     return rank === -1 ? RESOURCE_STATE_ORDER.length : rank;
+  }
+
+  // Clicking the active column flips its direction; a new column starts
+  // ascending.
+  function setResourceSort(column) {
+    if (resourceSort === column) {
+      resourceSortDir = resourceSortDir === 'asc' ? 'desc' : 'asc';
+    } else {
+      resourceSort = column;
+      resourceSortDir = 'asc';
+    }
+  }
+
+  function applySortChoice(event) {
+    const [column, dir] = String(event.currentTarget.value || '').split(':');
+    resourceSort = column || 'name';
+    resourceSortDir = dir === 'desc' ? 'desc' : 'asc';
+  }
+
+  function groupResourcesByArea(items) {
+    const groups = new Map();
+    for (const resource of items) {
+      const area = String(resource.area || '').trim() || 'No area';
+      if (!groups.has(area)) groups.set(area, { area, items: [] });
+      groups.get(area).items.push(resource);
+    }
+    return [...groups.values()];
   }
 
   function sortResourcesByArea(items) {
@@ -554,12 +593,24 @@
     return cells;
   }
 
-  $: sortedResources =
-    resourceSort === 'state'
-      ? sortResourcesByState(resources)
-      : resourceSort === 'area'
-        ? sortResourcesByArea(resources)
-        : sortToolsByName(resources);
+  $: sortedResources = (() => {
+    const ascending =
+      resourceSort === 'state'
+        ? sortResourcesByState(resources)
+        : resourceSort === 'area'
+          ? sortResourcesByArea(resources)
+          : resourceSort === 'code'
+            ? sortResourcesByCode(resources)
+            : sortToolsByName(resources);
+    return resourceSortDir === 'desc' ? [...ascending].reverse() : ascending;
+  })();
+  $: toolFilterOptions = sortToolsByName(resources);
+  // "Sort by area" groups the tools table under area section headers instead
+  // of repeating the area in its own column.
+  $: groupedByArea = resourceSort === 'area';
+  $: resourceAreaGroups = groupedByArea
+    ? groupResourcesByArea(sortedResources)
+    : [{ area: '', items: sortedResources }];
   // Follow the form's date (default, edited reservation, typed input) so the
   // embedded picker always opens on the selected month.
   $: if (form.date && form.date !== pickerSyncedDate) {
@@ -574,9 +625,11 @@
   // Kept reactive so the highlighted interval follows the form's dates.
   $: pickerInterval = pickerRange(form.date, form.endDate, form.multiDay);
   $: todayKey = isoDate(new Date());
-  $: visibleReservations = areaFilter.length
-    ? reservations.filter((r) => areaFilter.includes(reservationArea(r)))
-    : reservations;
+  $: visibleReservations = reservations.filter((r) => {
+    if (areaFilter.length && !areaFilter.includes(reservationArea(r))) return false;
+    if (toolFilterIds.length && !toolFilterIds.includes(reservationToolId(r))) return false;
+    return true;
+  });
   // Clustering every reservation into the month grid is the expensive part of
   // painting the calendar, so keep the computed cells per month until the list
   // they were built from changes.
@@ -849,9 +902,8 @@
   // The wording behind the colour state and the colour name are fallbacks.
   function statusText(resource) {
     const message = String(resource?.statusMessage || '').trim();
-    if (message) return message;
-    const text = String(resource?.statusText || '').trim();
-    return text || statusName(resource);
+    const text = message || String(resource?.statusText || '').trim() || statusName(resource);
+    return text.length > 160 ? `${text.slice(0, 159).trimEnd()}\u2026` : text;
   }
 
   function tutorialLink(resource) {
@@ -863,6 +915,15 @@
     return String(reservation?.resource?.area || reservation?.resourceArea || '').trim();
   }
 
+  function reservationToolId(reservation) {
+    return String(reservation?.resourceId ?? reservation?.resource?.resourceId ?? '');
+  }
+
+  function toolNameById(id) {
+    const match = resources.find((r) => String(r.resourceId) === String(id));
+    return match ? String(match.name || id) : String(id);
+  }
+
   function toggleAreaFilter(name, checked) {
     if (!name) return;
     if (checked) {
@@ -872,8 +933,32 @@
     }
   }
 
-  function clearAreaFilter() {
+  function toggleToolFilter(id, checked) {
+    if (!id) return;
+    if (checked) {
+      if (!toolFilterIds.includes(id)) toolFilterIds = [...toolFilterIds, id];
+    } else {
+      toolFilterIds = toolFilterIds.filter((toolId) => toolId !== id);
+    }
+  }
+
+  function clearFilters() {
     areaFilter = [];
+    toolFilterIds = [];
+  }
+
+  // Clicking a tool in the Tools tab narrows the reservations to that tool and
+  // opens the Reservations list.
+  async function showToolReservations(resource) {
+    const id = String(resource?.resourceId ?? '');
+    if (id) toolFilterIds = [id];
+    areaFilter = [];
+    listFocusRef = '';
+    if (tab === 'list') {
+      await loadReservations();
+    } else {
+      await setTab('list');
+    }
   }
 
   function reservationBelongsToMe(reservation) {
@@ -1097,10 +1182,11 @@
   }
 
   function handleWindowClick(event) {
-    if (!areaMenuOpen) return;
+    if (!areaMenuOpen && !toolMenuOpen) return;
     const target = event.target;
     if (target && typeof target.closest === 'function' && target.closest('.area-filter')) return;
     areaMenuOpen = false;
+    toolMenuOpen = false;
   }
 
   onMount(() => {
@@ -1188,9 +1274,44 @@
           <button
             type="button"
             class="btn btn-sm btn-outline-secondary dropdown-toggle"
+            aria-expanded={toolMenuOpen}
+            aria-haspopup="true"
+            on:click={() => {
+              toolMenuOpen = !toolMenuOpen;
+              areaMenuOpen = false;
+            }}
+          >
+            Filter by tool
+          </button>
+          {#if toolMenuOpen}
+            <ul class="dropdown-menu show area-filter-menu tool-filter-menu">
+              {#each toolFilterOptions as r (r.resourceId)}
+                <li>
+                  <label class="dropdown-item d-flex align-items-center gap-2 mb-0">
+                    <input
+                      class="form-check-input"
+                      type="checkbox"
+                      value={String(r.resourceId)}
+                      checked={toolFilterIds.includes(String(r.resourceId))}
+                      on:change={(e) => toggleToolFilter(String(r.resourceId), e.currentTarget.checked)}
+                    />
+                    <span>{r.name}</span>
+                  </label>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+        <div class="dropdown">
+          <button
+            type="button"
+            class="btn btn-sm btn-outline-secondary dropdown-toggle"
             aria-expanded={areaMenuOpen}
             aria-haspopup="true"
-            on:click={() => (areaMenuOpen = !areaMenuOpen)}
+            on:click={() => {
+              areaMenuOpen = !areaMenuOpen;
+              toolMenuOpen = false;
+            }}
           >
             Filter by area
           </button>
@@ -1224,8 +1345,19 @@
             >×</button>
           </span>
         {/each}
-        {#if areaFilter.length}
-          <button type="button" class="btn btn-link btn-sm p-0" on:click={clearAreaFilter}>Clear</button>
+        {#each toolFilterIds as id (id)}
+          <span class="badge rounded-pill area-chip tool-chip d-inline-flex align-items-center gap-1">
+            {toolNameById(id)}
+            <button
+              type="button"
+              class="chip-remove"
+              aria-label={`Remove ${toolNameById(id)} filter`}
+              on:click={() => toggleToolFilter(id, false)}
+            >×</button>
+          </span>
+        {/each}
+        {#if areaFilter.length || toolFilterIds.length}
+          <button type="button" class="btn btn-link btn-sm p-0" on:click={clearFilters}>Clear</button>
         {/if}
         <button class="btn btn-outline-secondary" on:click={logout}>Sign out</button>
       </div>
@@ -1235,7 +1367,7 @@
       <ul class="nav nav-tabs flex-grow-1">
         <li class="nav-item"><button class="nav-link" class:active={tab === 'calendar'} on:click={() => setTab('calendar')}>Calendar</button></li>
         <li class="nav-item"><button class="nav-link" class:active={tab === 'list'} on:click={() => setTab('list')}>Reservations</button></li>
-        <li class="nav-item"><button class="nav-link" class:active={tab === 'resources'} on:click={() => setTab('resources')}>Resources</button></li>
+        <li class="nav-item"><button class="nav-link" class:active={tab === 'resources'} on:click={() => setTab('resources')}>Tools</button></li>
       </ul>
       <button class="btn btn-primary new-reservation-button ms-auto" on:click={() => openNewReservation()}>New Reservation</button>
     </div>
@@ -1441,29 +1573,37 @@
               <ul class="selected-tools list-unstyled mb-0">
                 {#each selectedAreaResources as r (r.resourceId)}
                   {@const tutorialUrl = tutorialLink(r)}
+                  {@const historyUrl = historyLink(r)}
                   <li class="selected-tool">
-                    <span class="selected-tool-name">
-                      {#if r.imageUrl}
-                        <button
-                          type="button"
-                          class="selected-tool-thumb"
-                          title={`View ${r.name} photo`}
-                          aria-label={`View ${r.name} photo`}
-                          on:click|stopPropagation={() => openLightbox(r)}
-                        >
-                          <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
-                        </button>
-                      {/if}
-                      <span>
-                        <strong>{r.name}</strong>
-                        {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
+                    <div class="selected-tool-main">
+                      <span class="selected-tool-name">
+                        {#if r.imageUrl}
+                          <button
+                            type="button"
+                            class="selected-tool-thumb"
+                            title={`View ${r.name} photo`}
+                            aria-label={`View ${r.name} photo`}
+                            on:click|stopPropagation={() => openLightbox(r)}
+                          >
+                            <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                          </button>
+                        {/if}
+                        <span class="selected-tool-label">
+                          <strong>{r.name}</strong>
+                          {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
+                        </span>
                       </span>
-                    </span>
-                    <span class="selected-tool-status">{statusText(r)}</span>
+                      <span class="selected-tool-status">{statusText(r)}</span>
+                    </div>
                     <span class="selected-tool-action">
                       {#if tutorialUrl}
                         <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
                           <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
+                        </a>
+                      {/if}
+                      {#if historyUrl}
+                        <a class="history-link" href={historyUrl} target="_blank" rel="noreferrer" title={`${r.name} maintenance history`} aria-label={`${r.name} maintenance history`}>
+                          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"/><path d="M12 7v5l3 2"/></svg>
                         </a>
                       {/if}
                     </span>
@@ -1489,7 +1629,9 @@
                     <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
                     <span class="flex-grow-1">{r.name}</span>
                     {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && historyUrl}
-                      <a href={historyUrl} target="_blank" rel="noreferrer" class="small">maint. history</a>
+                      <a class="history-link" href={historyUrl} target="_blank" rel="noreferrer" title={`${r.name} maintenance history`} aria-label={`${r.name} maintenance history`}>
+                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"/><path d="M12 7v5l3 2"/></svg>
+                      </a>
                     {/if}
                   </label>
                 {/each}
@@ -1501,30 +1643,38 @@
               <ul class="selected-tools list-unstyled mb-0">
                 {#each selectedResources as r (r.resourceId)}
                   {@const tutorialUrl = tutorialLink(r)}
+                  {@const historyUrl = historyLink(r)}
                   <li class="selected-tool">
-                    <span class="selected-tool-name">
-                      {#if r.imageUrl}
-                        <button
-                          type="button"
-                          class="selected-tool-thumb"
-                          title={`View ${r.name} photo`}
-                          aria-label={`View ${r.name} photo`}
-                          on:click|stopPropagation={() => openLightbox(r)}
-                        >
-                          <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
-                        </button>
-                      {/if}
-                      <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
-                      <span>
-                        <strong>{r.name}</strong>
-                        {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
+                    <div class="selected-tool-main">
+                      <span class="selected-tool-name">
+                        {#if r.imageUrl}
+                          <button
+                            type="button"
+                            class="selected-tool-thumb"
+                            title={`View ${r.name} photo`}
+                            aria-label={`View ${r.name} photo`}
+                            on:click|stopPropagation={() => openLightbox(r)}
+                          >
+                            <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                          </button>
+                        {/if}
+                        <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
+                        <span class="selected-tool-label">
+                          <strong>{r.name}</strong>
+                          {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
+                        </span>
                       </span>
-                    </span>
-                    <span class="selected-tool-status">{statusText(r)}</span>
+                      <span class="selected-tool-status">{statusText(r)}</span>
+                    </div>
                     <span class="selected-tool-action">
                       {#if tutorialUrl}
                         <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
                           <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
+                        </a>
+                      {/if}
+                      {#if historyUrl}
+                        <a class="history-link" href={historyUrl} target="_blank" rel="noreferrer" title={`${r.name} maintenance history`} aria-label={`${r.name} maintenance history`}>
+                          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"/><path d="M12 7v5l3 2"/></svg>
                         </a>
                       {/if}
                     </span>
@@ -1639,15 +1789,25 @@
     {#if tab === 'resources'}
       <section class="card shadow-sm p-3">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
-          <h2 class="h4 mb-0">Resources</h2>
+          <h2 class="h4 mb-0">Tools</h2>
           <div class="d-flex flex-wrap align-items-center gap-2 gap-sm-3">
             <label class="form-label mb-0 small" for="resource-sort">Sort by</label>
-            <select id="resource-sort" class="form-select form-select-sm resource-sort" bind:value={resourceSort}>
-              <option value="name">Name (A–Z)</option>
-              <option value="area">Area</option>
-              <option value="state">Tool state</option>
+            <select
+              id="resource-sort"
+              class="form-select form-select-sm resource-sort"
+              value={`${resourceSort}:${resourceSortDir}`}
+              on:change={applySortChoice}
+            >
+              <option value="name:asc">Name (A–Z)</option>
+              <option value="name:desc">Name (Z–A)</option>
+              <option value="area:asc">Area (A–Z)</option>
+              <option value="area:desc">Area (Z–A)</option>
+              <option value="state:asc">Status (Red first)</option>
+              <option value="state:desc">Status (Green first)</option>
+              <option value="code:asc">Tool code (A–Z)</option>
+              <option value="code:desc">Tool code (Z–A)</option>
             </select>
-            <span class="text-muted">{resources.length} resource(s)</span>
+            <span class="text-muted">{resources.length} tool(s)</span>
           </div>
         </div>
         <p class="text-muted small mb-3">
@@ -1658,25 +1818,52 @@
           <table class="table table-hover align-middle">
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Area</th>
-                <th>Tool code</th>
-                <th>Status</th>
+                <th aria-sort={resourceSort === 'name' ? (resourceSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}>
+                  <button type="button" class="sort-header" class:active={resourceSort === 'name'} class:asc={resourceSort === 'name' && resourceSortDir === 'asc'} class:desc={resourceSort === 'name' && resourceSortDir === 'desc'} title="Sort by name" on:click={() => setResourceSort('name')}>Name</button>
+                </th>
+                {#if !groupedByArea}
+                  <th aria-sort={resourceSort === 'area' ? (resourceSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}>
+                    <button type="button" class="sort-header" class:active={resourceSort === 'area'} class:asc={resourceSort === 'area' && resourceSortDir === 'asc'} class:desc={resourceSort === 'area' && resourceSortDir === 'desc'} title="Sort by area" on:click={() => setResourceSort('area')}>Area</button>
+                  </th>
+                {/if}
+                <th aria-sort={resourceSort === 'code' ? (resourceSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}>
+                  <button type="button" class="sort-header" class:active={resourceSort === 'code'} class:asc={resourceSort === 'code' && resourceSortDir === 'asc'} class:desc={resourceSort === 'code' && resourceSortDir === 'desc'} title="Sort by tool code" on:click={() => setResourceSort('code')}>Tool code</button>
+                </th>
+                <th aria-sort={resourceSort === 'state' ? (resourceSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}>
+                  <button type="button" class="sort-header" class:active={resourceSort === 'state'} class:asc={resourceSort === 'state' && resourceSortDir === 'asc'} class:desc={resourceSort === 'state' && resourceSortDir === 'desc'} title="Sort by status" on:click={() => setResourceSort('state')}>Status</button>
+                </th>
               </tr>
             </thead>
             <tbody>
-              {#each sortedResources as r}
-                <tr>
-                  <td>{r.name}</td>
-                  <td>{r.area || ''}</td>
-                  <td>{r.toolCode || ''}</td>
-                  <td>
-                    <span class="d-inline-flex align-items-center gap-2">
-                      <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
-                      <span class="status-label">{statusName(r)}</span>
-                    </span>
-                  </td>
-                </tr>
+              {#each resourceAreaGroups as group (group.area || 'all')}
+                {#if groupedByArea}
+                  <tr class="area-section-row">
+                    <th colspan="3">
+                      {group.area}
+                      <span class="text-muted fw-normal small ms-2">{group.items.length} tool(s)</span>
+                    </th>
+                  </tr>
+                {/if}
+                {#each group.items as r (r.resourceId ?? r.name)}
+                  <tr>
+                    <td>
+                      <button
+                        type="button"
+                        class="tool-filter-link"
+                        title={`Show reservations for ${r.name}`}
+                        on:click={() => showToolReservations(r)}
+                      >{r.name}</button>
+                    </td>
+                    {#if !groupedByArea}<td>{r.area || ''}</td>{/if}
+                    <td>{r.toolCode || ''}</td>
+                    <td>
+                      <span class="d-inline-flex align-items-center gap-2">
+                        <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
+                        <span class="status-label">{statusName(r)}</span>
+                      </span>
+                    </td>
+                  </tr>
+                {/each}
               {/each}
             </tbody>
           </table>
@@ -1687,7 +1874,38 @@
 {/if}
 
 <style>
-  .resource-sort { width: 10rem; }
+  .resource-sort { width: 12.5rem; }
+  .sort-header {
+    border: 0;
+    background: none;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .sort-header:hover,
+  .sort-header:focus-visible { color: #0b5c72; }
+  .sort-header.asc::after { content: ' \25B2'; font-size: 0.7em; }
+  .sort-header.desc::after { content: ' \25BC'; font-size: 0.7em; }
+  .area-section-row th {
+    background: #f1f6f8;
+    color: #0b5c72;
+    font-weight: 600;
+  }
+  .tool-filter-link {
+    border: 0;
+    background: none;
+    padding: 0;
+    color: #0b5c72;
+    text-decoration: underline;
+    text-align: left;
+    cursor: pointer;
+  }
+  .tool-filter-link:hover,
+  .tool-filter-link:focus-visible { color: #063a4a; }
+  .tool-filter-menu { min-width: 14rem; }
   .tool-link {
     border: 0;
     background: none;
@@ -1738,14 +1956,21 @@
   .selected-tools { display: flex; flex-direction: column; gap: 0.5rem; }
   .selected-tool {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 0.75rem;
     border: 1px solid #dee2e6;
     border-radius: 0.375rem;
     padding: 0.5rem;
   }
+  .selected-tool-main {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+  }
   .selected-tool-name { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
+  .selected-tool-label { min-width: 0; overflow-wrap: anywhere; }
   .selected-tool-thumb {
     border: 0;
     padding: 0;
@@ -1790,11 +2015,24 @@
   .photo-lightbox-link { color: #cfe9f2; font-weight: 600; }
   .photo-lightbox-link:hover,
   .photo-lightbox-link:focus-visible { color: #fff; }
-  .selected-tool-status { text-align: center; color: #6c757d; font-size: 0.85rem; }
-  .selected-tool-action { justify-self: end; }
-  .tutorial-link { display: inline-flex; color: #0b5c72; }
+  .selected-tool-status {
+    color: #6c757d;
+    font-size: 0.85rem;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+  .selected-tool-action {
+    justify-self: end;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .tutorial-link,
+  .history-link { display: inline-flex; color: #0b5c72; }
   .tutorial-link:hover,
-  .tutorial-link:focus-visible { color: #063a4a; }
+  .tutorial-link:focus-visible,
+  .history-link:hover,
+  .history-link:focus-visible { color: #063a4a; }
   .calendar-view { position: relative; }
   .calendar-loading {
     position: absolute;

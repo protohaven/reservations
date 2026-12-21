@@ -607,22 +607,36 @@ describe('reservations app', () => {
     cy.contains('.selected-tool', 'Band Saw')
       .find('a.tutorial-link')
       .should('have.attr', 'href', 'https://learn.example.org/band-saw');
-    // Planer has no tutorial URL, so no icon is shown for it.
+    // Maintenance history gets its own icon beside the tutorial doc icon.
+    cy.contains('.selected-tool', 'Band Saw')
+      .find('a.history-link')
+      .should('have.attr', 'href', 'https://example.com/history/band-saw')
+      .and('have.attr', 'aria-label', 'Band Saw maintenance history');
+    cy.contains('.selected-tool', 'Table Saw').find('a.history-link').should('not.exist');
+    // Planer has neither a tutorial nor a history URL, so no icon is shown.
     cy.contains('.selected-tool', 'Planer').find('a.tutorial-link').should('not.exist');
+    cy.contains('.selected-tool', 'Planer').find('a.history-link').should('not.exist');
+
+    cy.contains('.selected-tool', 'Band Saw').then(($row) => {
+      const doc = $row.find('a.tutorial-link')[0].getBoundingClientRect();
+      const history = $row.find('a.history-link')[0].getBoundingClientRect();
+      const row = $row[0].getBoundingClientRect();
+      // History icon sits to the right of the doc icon, still inside the row.
+      expect(history.left).to.be.greaterThan(doc.right - 1);
+      expect(history.right).to.be.at.most(row.right);
+    });
 
     cy.contains('.selected-tool', 'Table Saw').then(($row) => {
       const row = $row[0].getBoundingClientRect();
       const name = $row.find('.selected-tool-name')[0].getBoundingClientRect();
       const status = $row.find('.selected-tool-status')[0].getBoundingClientRect();
       const link = $row.find('a.tutorial-link')[0].getBoundingClientRect();
-      // Status is centred in the row and the tutorial icon floats right.
-      expect((status.left + status.right) / 2).to.be.closeTo(
-        (row.left + row.right) / 2,
-        3
-      );
-      expect(status.left).to.be.greaterThan(name.right - 1);
+      // Status sits below the tool name in the same column, and the tutorial
+      // icon floats at the right edge of the row.
+      expect(status.top).to.be.greaterThan(name.bottom - 1);
+      expect(status.left).to.be.closeTo(name.left, 2);
       expect(link.right).to.be.closeTo(row.right - 8, 4);
-      expect(link.left).to.be.greaterThan(status.right - 1);
+      expect(link.left).to.be.greaterThan(name.right - 1);
     });
 
     cy.viewport(1280, 720);
@@ -834,6 +848,37 @@ describe('reservations app', () => {
     cy.viewport(1280, 720);
   });
 
+  it('wraps long Status Messages under the tool name and truncates them', () => {
+    cy.viewport(900, 900);
+    const longMessage =
+      'Blade guard is off, the fence is misaligned, the motor makes a grinding noise, ' +
+      'the dust collection hose is cracked, and the table needs a coat of paste wax ' +
+      'before anyone uses this saw again.';
+    const resources = () =>
+      resourcesFixture().map((r) =>
+        r.resourceId === 1 ? { ...r, statusMessage: longMessage } : r
+      );
+    mountApp({ hash: 'calendar', resources });
+    openNewReservationModal();
+
+    cy.get('input[type="checkbox"][value="1"]').scrollIntoView().check();
+    const expected = `${longMessage.slice(0, 159).trimEnd()}\u2026`;
+    cy.contains('.selected-tool', 'Table Saw').then(($row) => {
+      const status = $row.find('.selected-tool-status');
+      expect(status.text()).to.eq(expected);
+      const row = $row[0].getBoundingClientRect();
+      const name = $row.find('.selected-tool-name')[0].getBoundingClientRect();
+      const box = status[0].getBoundingClientRect();
+      // The wrapped status stays inside the row, below the name, and never
+      // reaches into the tutorial icon column.
+      expect(box.top).to.be.greaterThan(name.bottom - 1);
+      expect(box.right).to.be.at.most(row.right);
+      expect(box.width).to.be.at.most(row.width);
+    });
+
+    cy.viewport(1280, 720);
+  });
+
   it('shows the same rows for every tool in the booking being edited', () => {
     cy.viewport(1280, 900);
     mountApp({ hash: 'list' });
@@ -979,7 +1024,7 @@ describe('reservations app', () => {
     mountApp({ hash: 'calendar', resources: () => resources });
     openNewReservationModal();
 
-    cy.contains('label', 'Band Saw').should('not.contain', 'maint. history');
+    cy.contains('label', 'Band Saw').find('a.history-link').should('not.exist');
     cy.contains('label', 'Old Mill')
       .scrollIntoView()
       .find('a')
@@ -1017,17 +1062,100 @@ describe('reservations app', () => {
       expect(toolNames($cells)).to.deep.equal(['Band Saw', 'Old Mill', 'Planer', 'Table Saw']);
     });
 
-    cy.get('#resource-sort').select('area').should('have.value', 'area');
+    cy.get('#resource-sort').select('area:asc').should('have.value', 'area:asc');
+    // Sorting by area drops the Area column and groups rows under area headers.
+    cy.get('table thead th').should('have.length', 3).then(($heads) => {
+      expect(toolNames($heads)).to.deep.equal(['Name', 'Tool code', 'Status']);
+    });
     cy.get('table tbody tr td:first-child').should(($cells) => {
       // Metal before Woodshop, alphabetically within each area.
       expect(toolNames($cells)).to.deep.equal(['Old Mill', 'Band Saw', 'Planer', 'Table Saw']);
     });
+    cy.get('table tbody tr.area-section-row').should(($rows) => {
+      expect([...$rows].map((row) => row.querySelector('th').textContent.trim())).to.deep.equal([
+        'Metal 1 tool(s)',
+        'Woodshop 3 tool(s)'
+      ]);
+    });
+    cy.get('table tbody tr:not(.area-section-row)').should('have.length', 4).then(($rows) => {
+      // Rows are three cells wide and no longer repeat the area.
+      expect([...$rows].map((row) => row.querySelectorAll('td').length)).to.deep.equal([3, 3, 3, 3]);
+      expect(toolNames($rows.map((_, row) => row.cells[1]))).to.deep.equal(['OM1', 'BS1', 'PL1', 'TS1']);
+    });
 
-    cy.get('#resource-sort').select('state').should('have.value', 'state');
+    cy.get('#resource-sort').select('state:asc').should('have.value', 'state:asc');
+    cy.get('table thead th').should('have.length', 4);
+    cy.get('table tbody tr.area-section-row').should('not.exist');
     cy.get('table tbody tr td:first-child').should(($cells) => {
       // Red, then Yellow, then Green, alphabetically within each state.
       expect(toolNames($cells)).to.deep.equal(['Old Mill', 'Band Saw', 'Planer', 'Table Saw']);
     });
+  });
+
+  it('sorts the tools table by clicking its column headers', () => {
+    mountApp({ hash: 'resources' });
+
+    const firstCells = ($cells) => [...$cells].map((cell) => cell.textContent.trim());
+
+    // The sort select offers ascending and descending options, labelled to
+    // match the table headers.
+    cy.get('#resource-sort option').should(($options) => {
+      expect([...$options].map((option) => option.textContent.trim())).to.deep.equal([
+        'Name (A–Z)',
+        'Name (Z–A)',
+        'Area (A–Z)',
+        'Area (Z–A)',
+        'Status (Red first)',
+        'Status (Green first)',
+        'Tool code (A–Z)',
+        'Tool code (Z–A)'
+      ]);
+    });
+
+    cy.contains('table thead button', 'Tool code').click();
+    cy.get('#resource-sort').should('have.value', 'code:asc');
+    cy.get('table tbody tr td:first-child').should(($cells) => {
+      // BS1 (Band Saw), OM1 (Old Mill), PL1 (Planer), TS1 (Table Saw).
+      expect(firstCells($cells)).to.deep.equal(['Band Saw', 'Old Mill', 'Planer', 'Table Saw']);
+    });
+    cy.contains('table thead th', 'Tool code')
+      .should('have.attr', 'aria-sort', 'ascending')
+      .find('button.sort-header')
+      .should('have.class', 'asc');
+
+    // Clicking the active header again flips it to descending with a down chevron.
+    cy.contains('table thead button', 'Tool code').click();
+    cy.get('#resource-sort').should('have.value', 'code:desc');
+    cy.contains('table thead th', 'Tool code')
+      .should('have.attr', 'aria-sort', 'descending')
+      .find('button.sort-header')
+      .should('have.class', 'desc')
+      .and('not.have.class', 'asc');
+    cy.get('table tbody tr td:first-child').should(($cells) => {
+      expect(firstCells($cells)).to.deep.equal(['Table Saw', 'Planer', 'Old Mill', 'Band Saw']);
+    });
+
+    cy.contains('table thead button', 'Status').click();
+    cy.get('#resource-sort').should('have.value', 'state:asc');
+    cy.get('table tbody tr td:first-child').should(($cells) => {
+      expect(firstCells($cells)).to.deep.equal(['Old Mill', 'Band Saw', 'Planer', 'Table Saw']);
+    });
+
+    cy.get('#resource-sort').select('state:desc').should('have.value', 'state:desc');
+    cy.get('table tbody tr td:first-child').should(($cells) => {
+      expect(firstCells($cells)).to.deep.equal(['Table Saw', 'Planer', 'Band Saw', 'Old Mill']);
+    });
+
+    cy.contains('table thead button', 'Name').click();
+    cy.get('#resource-sort').should('have.value', 'name:asc');
+    cy.get('table tbody tr td:first-child').should(($cells) => {
+      expect(firstCells($cells)).to.deep.equal(['Band Saw', 'Old Mill', 'Planer', 'Table Saw']);
+    });
+
+    cy.contains('table thead button', 'Area').click();
+    cy.get('#resource-sort').should('have.value', 'area:asc');
+    cy.get('table thead th').should('have.length', 3);
+    cy.get('table tbody tr.area-section-row th').should('have.length', 2);
   });
 
   it('links to Airtable instead of toggling tools in the resources tab', () => {
@@ -1036,9 +1164,51 @@ describe('reservations app', () => {
     cy.contains('a.edit-tools-link', 'Edit tools in Airtable')
       .should('have.attr', 'href', 'https://airtable.com/appTest/tblTools')
       .and('have.attr', 'target', '_blank');
-    cy.get('tbody button').should('not.exist');
+    cy.get('tbody button:not(.tool-filter-link)').should('not.exist');
     cy.contains('mark unavailable').should('not.exist');
     cy.get('table thead th').should('have.length', 4);
+  });
+
+  it('filters reservations by tool from the top-level tool filter', () => {
+    mountApp({ hash: 'list' });
+
+    cy.contains('button', 'Filter by tool').click();
+    cy.get('.tool-filter-menu input[value="1"]').check();
+    cy.get('.tool-chip').should('have.length', 1).and('contain', 'Table Saw');
+    cy.contains('tr.reservation-row', 'Table Saw').should('be.visible');
+    cy.get('tbody').should('not.contain', 'Planer');
+    cy.get('tbody').should('not.contain', 'Band Saw');
+
+    // Adding a second tool union-filters both.
+    cy.get('.tool-filter-menu input[value="3"]').check();
+    cy.get('.tool-chip').should('have.length', 2);
+    cy.contains('tr.reservation-row', 'Band Saw').should('be.visible');
+
+    // The filter also narrows the calendar.
+    cy.contains('button.nav-link', 'Calendar').click();
+    cy.contains('button.cal-event', 'Ada Lovelace').should('be.visible');
+    cy.contains('button.cal-event', 'Grace Hopper').should('be.visible');
+    cy.get('.tool-chip').eq(1).find('button').click();
+    cy.contains('button.cal-event', 'Grace Hopper').should('not.exist');
+
+    cy.contains('button', 'Clear').click();
+    cy.get('.tool-chip').should('have.length', 0);
+    cy.contains('button.cal-event', 'Grace Hopper').should('be.visible');
+  });
+
+  it('filters reservations by clicking a tool in the Tools tab', () => {
+    mountApp({ hash: 'resources' });
+
+    cy.get('tbody').find('button.tool-filter-link').should('have.length', 4);
+    cy.contains('tbody tr', 'Band Saw').find('button.tool-filter-link').click();
+
+    cy.location('hash').should('eq', '#list');
+    cy.get('.nav-tabs .nav-link.active').should('contain', 'Reservations');
+    cy.get('.tool-chip').should('have.length', 1).and('contain', 'Band Saw');
+    cy.contains('tr.reservation-row', 'Band Saw').should('be.visible');
+    cy.get('tbody').should('not.contain', 'Table Saw');
+    cy.contains('header button', 'Filter by tool').click();
+    cy.get('.tool-filter-menu input[value="3"]').should('be.checked');
   });
 
   it('supports back/forward navigation between tabs', () => {
@@ -1055,11 +1225,11 @@ describe('reservations app', () => {
     cy.get('.calendar-grid').should('be.visible');
   });
 
-  it('shows the Resources tab to everyone at #resources', () => {
+  it('shows the Tools tab to everyone at #resources', () => {
     mountApp({ hash: 'resources', admin: false });
 
     cy.location('hash').should('eq', '#resources');
-    cy.get('.nav-tabs .nav-link.active').should('contain', 'Resources');
+    cy.get('.nav-tabs .nav-link.active').should('contain', 'Tools');
     cy.contains('tbody tr', 'Table Saw').should('be.visible');
   });
 
@@ -1209,9 +1379,9 @@ describe('reservations app', () => {
       .find('.status-dot')
       .should('have.class', 'dot-yellow');
     cy.contains('label', 'Band Saw')
-      .find('a')
-      .should('have.text', 'maint. history')
-      .and('have.attr', 'href', 'https://example.com/history/band-saw');
+      .find('a.history-link')
+      .should('have.attr', 'href', 'https://example.com/history/band-saw')
+      .and('have.attr', 'aria-label', 'Band Saw maintenance history');
 
     cy.get('input[placeholder="Filter tools..."]').type('Table');
     cy.get('input[placeholder="Filter tools..."]').should('have.value', 'Table');
@@ -1442,7 +1612,7 @@ describe('reservations app', () => {
     expectNoPageOverflow();
     cy.contains('button.nav-link', 'Reservations').click();
     expectNoPageOverflow();
-    cy.contains('button.nav-link', 'Resources').click();
+    cy.contains('button.nav-link', 'Tools').click();
     expectNoPageOverflow();
     cy.contains('button.nav-link', 'Calendar').click();
     expectNoPageOverflow();
@@ -1549,7 +1719,7 @@ describe('reservations app', () => {
     cy.location('hash').should('eq', '#calendar');
     cy.contains('button', 'Reservations').click();
     cy.location('hash').should('eq', '#list');
-    cy.contains('button', 'Resources').click();
+    cy.contains('button', 'Tools').click();
     cy.location('hash').should('eq', '#resources');
     cy.contains('button', 'Calendar').click();
     cy.location('hash').should('eq', '#calendar');
