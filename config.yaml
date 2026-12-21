@@ -73,11 +73,12 @@ reservations:
 email:
   backend: ${EMAIL_BACKEND:-console}
   from: ${EMAIL_FROM:-reservations@protohaven.org}
-  smtp_host: ${SMTP_HOST:-}
-  smtp_port: ${SMTP_PORT:-587}
-  smtp_user: ${SMTP_USER:-}
-  smtp_password: ${SMTP_PASSWORD:-}
-  smtp_tls: ${SMTP_TLS:-true}
+  # Gmail API with a domain-wide-delegated service account; used when
+  # backend is `gmail`. Mirrors protohaven_api's google/token_path and
+  # google/domain_wide_delegated_scopes settings.
+  gmail:
+    token_path: ${GMAIL_TOKEN_PATH:-token.json}
+    scopes: ${GMAIL_SCOPES:-https://www.googleapis.com/auth/gmail.send}
   reminders:
     enabled: ${REMINDERS_ENABLED:-true}
     hours_before: ${REMINDER_HOURS_BEFORE:-24}

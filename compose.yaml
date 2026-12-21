@@ -36,6 +36,10 @@ services:
       RESERVATION_LEAD_TIME_DAYS: "14"
       EMAIL_BACKEND: console
       EMAIL_FROM: reservations@protohaven.org
+      # Gmail API (used when EMAIL_BACKEND=gmail); bind-mount the service
+      # account JSON over GMAIL_TOKEN_PATH when enabling it.
+      GMAIL_TOKEN_PATH: token.json
+      GMAIL_SCOPES: https://www.googleapis.com/auth/gmail.send
       REMINDERS_ENABLED: "true"
       REMINDER_HOURS_BEFORE: "24"
       CANCELLATION_EMAIL_ENABLED: "true"
