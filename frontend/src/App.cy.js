@@ -612,6 +612,47 @@ describe('reservations app', () => {
     cy.viewport(1280, 720);
   });
 
+  it('shows the tool Status Message instead of the colour in the add/edit modal', () => {
+    cy.viewport(1280, 900);
+    const resources = () =>
+      resourcesFixture().map((r) => {
+        if (r.resourceId === 1) return { ...r, statusMessage: 'Blade guard is off' };
+        if (r.resourceId === 3) return { ...r, statusMessage: '' };
+        return r;
+      });
+    mountApp({ hash: 'calendar', resources });
+    openNewReservationModal();
+
+    cy.get('input[type="checkbox"][value="1"]').scrollIntoView().check();
+    // The Status Message wins over the colour-state wording ("Working Normally").
+    cy.contains('.selected-tool', 'Table Saw')
+      .find('.selected-tool-status')
+      .should('have.text', 'Blade guard is off');
+
+    // A blank Status Message falls back to the wording behind the colour.
+    cy.get('input[type="checkbox"][value="3"]').check();
+    cy.contains('.selected-tool', 'Band Saw')
+      .find('.selected-tool-status')
+      .should('have.text', 'Needs a new blade');
+
+    // With neither, the colour name is still shown.
+    cy.get('input[type="checkbox"][value="2"]').check();
+    cy.contains('.selected-tool', 'Planer')
+      .find('.selected-tool-status')
+      .should('have.text', 'Green');
+
+    // The edit modal shows the same Status Message.
+    cy.get('.modal .btn-close').click();
+    cy.contains('button.nav-link', 'Reservations').click();
+    cy.contains('tbody tr', 'Table Saw').find('td').first().click();
+    cy.contains('.modal .selected-tool', 'Table Saw')
+      .scrollIntoView()
+      .find('.selected-tool-status')
+      .should('have.text', 'Blade guard is off');
+
+    cy.viewport(1280, 720);
+  });
+
   it('shows the same rows for every tool in the booking being edited', () => {
     cy.viewport(1280, 900);
     mountApp({ hash: 'list' });

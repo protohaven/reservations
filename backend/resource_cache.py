@@ -80,6 +80,7 @@ class ResourceCache:
             "statusId": int(data.get("statusId", 1)),
             "status": str(data.get("status") or ""),
             "statusText": str(data.get("statusText") or ""),
+            "statusMessage": str(data.get("statusMessage") or ""),
             "scheduleId": int(
                 data.get("scheduleId", get_config("booked/schedule_id", 1))
             ),

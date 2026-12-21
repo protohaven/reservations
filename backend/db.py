@@ -156,6 +156,7 @@ def _snapshot_resource(row: sqlite3.Row) -> dict[str, Any]:
         "statusId": 1,
         "status": "green",
         "statusText": "",
+        "statusMessage": "",
         "scheduleId": get_config("booked/schedule_id", 1),
         "typeId": str(get_config("booked/tool_type_id", 1)),
         "location": None,

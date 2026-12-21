@@ -746,9 +746,12 @@
     return /^https?:\/\//i.test(url) ? url : '';
   }
 
-  // Airtable also stores the wording behind a tool's colour state
-  // ("Working Normally") and a link to the tool's tutorial.
+  // The booking form shows the tool's "Status Message" from Airtable (e.g.
+  // "Needs a new blade") rather than echoing the red/green/yellow colour.
+  // The wording behind the colour state and the colour name are fallbacks.
   function statusText(resource) {
+    const message = String(resource?.statusMessage || '').trim();
+    if (message) return message;
     const text = String(resource?.statusText || '').trim();
     return text || statusName(resource);
   }
