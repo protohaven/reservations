@@ -91,40 +91,6 @@ def test_sync_reservations_imports_and_prunes(client, monkeypatch):
     assert list_reservations() == []
 
 
-def test_reservations_url_appends_booked_api_path(client, monkeypatch):
-    monkeypatch.setattr(
-        booked_sync, "sync_base_url", lambda: "https://reserve.protohaven.org"
-    )
-    assert (
-        booked_sync._reservations_url()  # pylint: disable=protected-access
-        == "https://reserve.protohaven.org/Web/Services/Reservations/"
-    )
-
-
-def test_reservations_url_normalizes_index_php(client, monkeypatch):
-    monkeypatch.setattr(
-        booked_sync,
-        "sync_base_url",
-        lambda: "https://reserve.protohaven.org/Web/Services/index.php",
-    )
-    assert (
-        booked_sync._reservations_url()  # pylint: disable=protected-access
-        == "https://reserve.protohaven.org/Web/Services/Reservations/"
-    )
-
-
-def test_reservations_url_keeps_existing_path(client, monkeypatch):
-    monkeypatch.setattr(
-        booked_sync,
-        "sync_base_url",
-        lambda: "https://reserve.protohaven.org/custom/Web/Services/",
-    )
-    assert (
-        booked_sync._reservations_url()  # pylint: disable=protected-access
-        == "https://reserve.protohaven.org/custom/Web/Services/Reservations/"
-    )
-
-
 class _FakeResponse:
     def __init__(self, status_code, payload=None, text=""):
         self.status_code = status_code
@@ -143,7 +109,9 @@ class _FakeResponse:
 
 def test_fetch_reports_helpful_error_on_404(client, monkeypatch):
     monkeypatch.setattr(
-        booked_sync, "sync_base_url", lambda: "https://reserve.protohaven.org"
+        booked_sync,
+        "sync_base_url",
+        lambda: "https://reserve.protohaven.org/Web/Services/",
     )
     captured = {}
 
@@ -167,7 +135,9 @@ def test_fetch_reports_helpful_error_on_404(client, monkeypatch):
 
 def test_fetch_reports_helpful_error_on_non_json(client, monkeypatch):
     monkeypatch.setattr(
-        booked_sync, "sync_base_url", lambda: "https://reserve.protohaven.org"
+        booked_sync,
+        "sync_base_url",
+        lambda: "https://reserve.protohaven.org/Web/Services/",
     )
     monkeypatch.setattr(
         booked_sync.requests,

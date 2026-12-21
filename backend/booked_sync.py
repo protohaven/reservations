@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import urljoin
 
 import requests
 
@@ -53,34 +53,11 @@ def _headers() -> dict[str, str]:
     }
 
 
-BOOKED_API_SEGMENTS = ("Web", "Services")
-
-
-def _normalize_base_url(base: str) -> str:
-    """Point a configured Booked URL at its REST API root.
-
-    Booked Scheduler serves its API under ``<install>/Web/Services/``. Operators
-    commonly configure just the host (``https://reserve.protohaven.org``) or the
-    legacy ``.../Web/Services/index.php`` path, both of which 404 or return a
-    plain-text hint instead of JSON. Rewrite those to the canonical API root.
-    """
-    parts = urlsplit(base)
-    segments = [seg for seg in parts.path.split("/") if seg]
-    if segments and segments[-1].lower() == "index.php":
-        segments.pop()
-    if not segments:
-        segments = list(BOOKED_API_SEGMENTS)
-    elif [seg.lower() for seg in segments] == ["web"]:
-        segments.append("Services")
-    normalized_path = "/" + "/".join(segments) + "/"
-    return urlunsplit((parts.scheme, parts.netloc, normalized_path, "", ""))
-
-
 def _reservations_url() -> str:
     base = sync_base_url()
     if not base:
         raise RuntimeError("booked/sync/base_url is not configured")
-    return urljoin(_normalize_base_url(base), "Reservations/")
+    return urljoin(base.rstrip("/") + "/", "Reservations/")
 
 
 def fetch_booked_reservations(
@@ -101,7 +78,7 @@ def fetch_booked_reservations(
     if resp.status_code == 404:
         raise RuntimeError(
             f"Booked API returned 404 for {url}; check booked/sync/base_url "
-            f"(Booked's REST API lives under /{'/'.join(BOOKED_API_SEGMENTS)}/)"
+            "(Booked's REST API lives under /Web/Services/)"
         )
     resp.raise_for_status()
     try:
