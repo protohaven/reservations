@@ -6,16 +6,21 @@ from backend.adapters import airtable
 from backend.resource_cache import cache as resource_cache
 
 
-def _tool(name, code, status, reservable=True, area="area-1"):
-    return {
-        "fields": {
-            "Tool Name": name,
-            "Shop Area": [area],
-            "Tool Code": code,
-            "Current Status": status,
-            "Reservable": reservable,
-        }
+def _tool(
+    name, code, status, *, reservable=True, area="area-1", history=None, tutorial=None
+):
+    fields = {
+        "Tool Name": name,
+        "Shop Area": [area],
+        "Tool Code": code,
+        "Current Status": status,
+        "Reservable": reservable,
     }
+    if history is not None:
+        fields["History"] = history
+    if tutorial is not None:
+        fields["Tutorial"] = tutorial
+    return {"fields": fields}
 
 
 def _sync(tools):
@@ -66,6 +71,92 @@ def test_status_is_the_tool_colour_state():
     assert (by_name["Old Mill"]["status"], by_name["Old Mill"]["statusId"]) == (
         "red",
         2,
+    )
+
+
+def test_status_text_keeps_the_wording_after_the_colour():
+    _sync(
+        [
+            _tool("Table Saw", "TS1", "Green - Working Normally"),
+            _tool("Band Saw", "BS1", "Yellow - Needs a new blade"),
+            _tool("Old Mill", "OM1", "Red - Out of service"),
+            _tool("Planer", "PL1", "Working Normally"),
+        ]
+    )
+
+    by_name = {r["name"]: r for r in resource_cache.list_resources()}
+    assert by_name["Table Saw"]["statusText"] == "Working Normally"
+    assert by_name["Band Saw"]["statusText"] == "Needs a new blade"
+    assert by_name["Old Mill"]["statusText"] == "Out of service"
+    assert by_name["Planer"]["statusText"] == "Working Normally"
+    # The colour state is unchanged by the wording.
+    assert by_name["Band Saw"]["status"] == "yellow"
+
+
+def test_tutorial_url_is_read_from_the_tutorial_field():
+    _sync(
+        [
+            _tool(
+                "Band Saw",
+                "BS1",
+                "Green - Working Normally",
+                tutorial="https://learn.example.org/band-saw",
+            ),
+            _tool(
+                "Planer",
+                "PL1",
+                "Green - Working Normally",
+                tutorial=[{"label": "Tutorial", "url": "https://learn.example.org/x"}],
+            ),
+            _tool("Table Saw", "TS1", "Green - Working Normally"),
+        ]
+    )
+
+    by_name = {r["name"]: r for r in resource_cache.list_resources()}
+    assert by_name["Band Saw"]["tutorialUrl"] == "https://learn.example.org/band-saw"
+    # The tutorial field is link-shaped in NocoDB too.
+    assert by_name["Planer"]["tutorialUrl"] == "https://learn.example.org/x"
+    assert by_name["Table Saw"]["tutorialUrl"] == ""
+
+
+def test_history_url_is_unwrapped_from_airtable_link_objects():
+    history_link = {
+        "label": "Maintenance History",
+        "url": "https://airtable.com/app123/tbl456?filter_Equipment Record=Band Saw",
+    }
+
+    _sync(
+        [
+            _tool("Band Saw", "BS1", "Yellow", history=[history_link]),
+            _tool("Planer", "PL1", "Yellow", history=history_link),
+            _tool("Jointer", "JN1", "Yellow", history="https://example.com/jointer"),
+            _tool("Old Mill", "OM1", "Red", history=[{"label": "Maintenance History"}]),
+            _tool("Table Saw", "TS1", "Green", history="{not a url}"),
+        ]
+    )
+
+    by_name = {r["name"]: r for r in resource_cache.list_resources()}
+    expected = "https://airtable.com/app123/tbl456?filter_Equipment%20Record=Band%20Saw"
+    assert by_name["Band Saw"]["historyUrl"] == expected
+    assert by_name["Planer"]["historyUrl"] == expected
+    assert by_name["Jointer"]["historyUrl"] == "https://example.com/jointer"
+    # Shapes without a usable URL must not leak a dict repr into the link.
+    assert by_name["Old Mill"]["historyUrl"] == ""
+    assert by_name["Table Saw"]["historyUrl"] == ""
+
+
+def test_history_url_accepts_a_serialised_link_object():
+    serialised = str(
+        {
+            "label": "Maintenance History",
+            "url": "https://airtable.com/app123/tbl456?filter_Equipment Record=Table Saw",
+        }
+    )
+
+    _sync([_tool("Table Saw", "TS1", "Yellow", history=serialised)])
+
+    assert resource_cache.list_resources()[0]["historyUrl"] == (
+        "https://airtable.com/app123/tbl456?filter_Equipment%20Record=Table%20Saw"
     )
 
 

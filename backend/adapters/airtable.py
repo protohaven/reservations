@@ -7,6 +7,7 @@ normal operation and has no command-line entry point.
 
 from __future__ import annotations
 
+import ast
 import logging
 from typing import Any
 from urllib.parse import urljoin
@@ -119,6 +120,43 @@ def _scalar(value: Any) -> Any:
     return value
 
 
+def _link_url(value: Any) -> str:
+    """Return an openable URL from an Airtable link-style tool field.
+
+    The field arrives as a plain URL, a list of linked records or a
+    ``{"label": ..., "url": ...}`` object (sometimes serialised as a string).
+    Unwrap whichever shape shows up and only keep URLs a browser can follow,
+    so the app never renders a relative link built from a dict repr.
+    """
+    if isinstance(value, list):
+        for item in value:
+            url = _link_url(item)
+            if url:
+                return url
+        return ""
+    if isinstance(value, dict):
+        for key in ("url", "URL", "href", "link"):
+            url = _link_url(value.get(key))
+            if url:
+                return url
+        return ""
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if not text:
+        return ""
+    if text[0] in "{[":
+        try:
+            parsed = ast.literal_eval(text)
+        except (ValueError, SyntaxError):
+            return ""
+        return _link_url(parsed)
+    if not text.startswith(("http://", "https://")):
+        return ""
+    # Airtable view filters can contain raw spaces; encode them for hrefs.
+    return text.replace(" ", "%20")
+
+
 def _attachment_url(value: Any, base_url: str = "") -> str:
     """Return a displayable URL from an Airtable/NocoDB attachment field."""
     if isinstance(value, str):
@@ -153,6 +191,24 @@ def _status_name(value: Any) -> str:
     if status_text.startswith("yellow"):
         return "yellow"
     return "red"
+
+
+def _status_text(value: Any) -> str:
+    """Return the human wording of a tool status.
+
+    Airtable statuses read like ``Green - Working Normally``; the app shows the
+    wording after the colour, e.g. ``Working Normally``.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    for separator in ("-", "–", "—", ":"):
+        head, sep, tail = text.partition(separator)
+        if sep and tail.strip():
+            return tail.strip()
+        if sep:
+            return head.strip()
+    return text
 
 
 def _drop_non_reservable(
@@ -196,6 +252,7 @@ def _sync_tools(
     reservable_field = str(get_config("airtable/fields/tools/reservable", "Reservable"))
     image_field = str(get_config("airtable/fields/tools/image", "Image"))
     history_field = str(get_config("airtable/fields/tools/history", "History"))
+    tutorial_field = str(get_config("airtable/fields/tools/tutorial", "Tutorial"))
     booked_id_field = str(
         get_config("airtable/fields/tools/booked_resource_id", "BookedResourceId")
     )
@@ -222,12 +279,15 @@ def _sync_tools(
                 changes=changes,
             )
             continue
-        status_name = _status_name(_field(record, status_field))
+        raw_status = _field(record, status_field)
+        status_name = _status_name(raw_status)
+        status_text = _status_text(raw_status)
         status = 1 if status_name in ("green", "yellow") else 2
         clearance = _linked_name(_field(record, clearance_field), {}) or ""
         color = area_colors.get(area) or ""
         image_url = _attachment_url(_field(record, image_field), image_base_url)
-        history_url = str(_scalar(_field(record, history_field)) or "").strip()
+        history_url = _link_url(_field(record, history_field))
+        tutorial_url = _link_url(_field(record, tutorial_field))
         name = tool_name
 
         resource_id = _scalar(_field(record, booked_id_field))
@@ -258,9 +318,11 @@ def _sync_tools(
             "name": name,
             "statusId": status,
             "status": status_name,
+            "statusText": status_text,
             "color": color,
             "imageUrl": image_url,
             "historyUrl": history_url,
+            "tutorialUrl": tutorial_url,
             "customAttributes": attrs,
             "typeId": str(get_config("booked/tool_type_id", 1)),
             "scheduleId": get_config("booked/schedule_id", 1),

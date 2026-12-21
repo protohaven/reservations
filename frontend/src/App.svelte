@@ -16,6 +16,10 @@
 
   let resources = [];
   let resourceSort = 'name';
+  // Reservations are fetched per month/list window, so flag the fetch and the
+  // recompute it triggers instead of leaving the calendar silently stale.
+  let reservationsLoading = false;
+  let reservationsRequestId = 0;
   let areas = [];
   let reservations = [];
   // Global area filter: empty means every area is shown.
@@ -482,7 +486,25 @@
   $: visibleReservations = areaFilter.length
     ? reservations.filter((r) => areaFilter.includes(reservationArea(r)))
     : reservations;
-  $: calendarCells = buildCalendar(viewYear, viewMonth, visibleReservations);
+  // Clustering every reservation into the month grid is the expensive part of
+  // painting the calendar, so keep the computed cells per month until the list
+  // they were built from changes.
+  let calendarCellsCache = { source: null, months: new Map() };
+
+  function cachedCalendarCells(year, month, list) {
+    if (calendarCellsCache.source !== list) {
+      calendarCellsCache = { source: list, months: new Map() };
+    }
+    const key = `${year}-${month}`;
+    let cells = calendarCellsCache.months.get(key);
+    if (!cells) {
+      cells = buildCalendar(year, month, list);
+      calendarCellsCache.months.set(key, cells);
+    }
+    return cells;
+  }
+
+  $: calendarCells = cachedCalendarCells(viewYear, viewMonth, visibleReservations);
   $: clusteredReservations = clusterReservations(visibleReservations);
   $: listClusters = clusteredReservations.filter(
     (cluster) => clusterDateKey(cluster) >= listAnchor
@@ -624,8 +646,16 @@
     params.set('mine', '0');
     params.set('start', range.start);
     params.set('end', range.end);
-    const data = await api.get(`/api/reservations?${params.toString()}`);
-    reservations = data.reservations || [];
+    const requestId = ++reservationsRequestId;
+    reservationsLoading = true;
+    try {
+      const data = await api.get(`/api/reservations?${params.toString()}`);
+      // Ignore a response that a newer request has already superseded.
+      if (requestId !== reservationsRequestId) return;
+      reservations = data.reservations || [];
+    } finally {
+      if (requestId === reservationsRequestId) reservationsLoading = false;
+    }
   }
 
   async function devLoginSubmit() {
@@ -704,6 +734,25 @@
 
   function jumpToToday() {
     setListAnchor(isoDate(new Date()));
+  }
+
+  // Tool maintenance history links come from Airtable; only follow absolute
+  // URLs so a malformed value can never turn into a relative link.
+  function historyLink(resource) {
+    const url = String(resource?.historyUrl || '').trim();
+    return /^https?:\/\//i.test(url) ? url : '';
+  }
+
+  // Airtable also stores the wording behind a tool's colour state
+  // ("Working Normally") and a link to the tool's tutorial.
+  function statusText(resource) {
+    const text = String(resource?.statusText || '').trim();
+    return text || statusName(resource);
+  }
+
+  function tutorialLink(resource) {
+    const url = String(resource?.tutorialUrl || '').trim();
+    return /^https?:\/\//i.test(url) ? url : '';
   }
 
   function reservationArea(reservation) {
@@ -980,74 +1029,84 @@
   </div>
 {:else}
   <div class="container py-4">
-    <header class="d-flex justify-content-between align-items-start mb-4">
-      <div>
-        <h1 class="h2 text-primary mb-1">{config?.appName || 'Reservations'}</h1>
+    <header class="row align-items-center gy-2 mb-3">
+      <div class="col-12 col-lg-4">
+        <h1 class="h2 text-primary mb-0">{config?.appName || 'Reservations'}</h1>
+      </div>
+      <div class="col-12 col-lg-4 text-center">
         <p class="text-muted mb-0">Signed in as {me.email} {admin ? '• Admin' : ''}</p>
       </div>
-      <button class="btn btn-outline-secondary" on:click={logout}>Sign out</button>
-    </header>
-
-    <div class="area-filter d-flex flex-wrap align-items-center gap-2 mb-3">
-      <div class="dropdown">
-        <button
-          type="button"
-          class="btn btn-sm btn-outline-secondary dropdown-toggle"
-          aria-expanded={areaMenuOpen}
-          aria-haspopup="true"
-          on:click={() => (areaMenuOpen = !areaMenuOpen)}
-        >
-          Filter by area
-        </button>
-        {#if areaMenuOpen}
-          <ul class="dropdown-menu show area-filter-menu">
-            {#each areas as a (a.name)}
-              <li>
-                <label class="dropdown-item d-flex align-items-center gap-2 mb-0">
-                  <input
-                    class="form-check-input"
-                    type="checkbox"
-                    value={a.name}
-                    checked={areaFilter.includes(a.name)}
-                    on:change={(e) => toggleAreaFilter(a.name, e.currentTarget.checked)}
-                  />
-                  <span>{a.name}</span>
-                </label>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </div>
-      {#each areaFilter as name (name)}
-        <span class="badge rounded-pill area-chip d-inline-flex align-items-center gap-1">
-          {name}
+      <div class="col-12 col-lg-4 area-filter d-flex flex-wrap align-items-center justify-content-end gap-2">
+        <div class="dropdown">
           <button
             type="button"
-            class="chip-remove"
-            aria-label={`Remove ${name} filter`}
-            on:click={() => toggleAreaFilter(name, false)}
-          >×</button>
-        </span>
-      {/each}
-      {#if areaFilter.length}
-        <button type="button" class="btn btn-link btn-sm p-0" on:click={clearAreaFilter}>Clear</button>
-      {/if}
+            class="btn btn-sm btn-outline-secondary dropdown-toggle"
+            aria-expanded={areaMenuOpen}
+            aria-haspopup="true"
+            on:click={() => (areaMenuOpen = !areaMenuOpen)}
+          >
+            Filter by area
+          </button>
+          {#if areaMenuOpen}
+            <ul class="dropdown-menu show area-filter-menu">
+              {#each areas as a (a.name)}
+                <li>
+                  <label class="dropdown-item d-flex align-items-center gap-2 mb-0">
+                    <input
+                      class="form-check-input"
+                      type="checkbox"
+                      value={a.name}
+                      checked={areaFilter.includes(a.name)}
+                      on:change={(e) => toggleAreaFilter(a.name, e.currentTarget.checked)}
+                    />
+                    <span>{a.name}</span>
+                  </label>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+        {#each areaFilter as name (name)}
+          <span class="badge rounded-pill area-chip d-inline-flex align-items-center gap-1">
+            {name}
+            <button
+              type="button"
+              class="chip-remove"
+              aria-label={`Remove ${name} filter`}
+              on:click={() => toggleAreaFilter(name, false)}
+            >×</button>
+          </span>
+        {/each}
+        {#if areaFilter.length}
+          <button type="button" class="btn btn-link btn-sm p-0" on:click={clearAreaFilter}>Clear</button>
+        {/if}
+        <button class="btn btn-outline-secondary" on:click={logout}>Sign out</button>
+      </div>
+    </header>
+
+    <div class="tab-bar d-flex flex-wrap align-items-end gap-2 mb-4">
+      <ul class="nav nav-tabs flex-grow-1">
+        <li class="nav-item"><button class="nav-link" class:active={tab === 'calendar'} on:click={() => setTab('calendar')}>Calendar</button></li>
+        <li class="nav-item"><button class="nav-link" class:active={tab === 'list'} on:click={() => setTab('list')}>Reservations</button></li>
+        <li class="nav-item"><button class="nav-link" class:active={tab === 'resources'} on:click={() => setTab('resources')}>Resources</button></li>
+      </ul>
+      <button class="btn btn-primary new-reservation-button ms-auto" on:click={() => openNewReservation()}>New Reservation</button>
     </div>
 
-    <ul class="nav nav-tabs mb-4">
-      <li class="nav-item"><button class="nav-link" class:active={tab === 'calendar'} on:click={() => setTab('calendar')}>Calendar</button></li>
-      <li class="nav-item"><button class="nav-link" class:active={tab === 'list'} on:click={() => setTab('list')}>Reservations</button></li>
-      <li class="nav-item"><button class="nav-link" on:click={() => openNewReservation()}>New reservation</button></li>
-      <li class="nav-item"><button class="nav-link" class:active={tab === 'resources'} on:click={() => setTab('resources')}>Resources</button></li>
-    </ul>
-
     {#if tab === 'calendar'}
-      <section class="card shadow-sm p-3">
+      <section class="card shadow-sm p-3 calendar-view" aria-busy={reservationsLoading}>
+        {#if reservationsLoading}
+          <div class="calendar-loading" role="status">
+            <div class="spinner-border text-primary" aria-hidden="true"></div>
+            <span>Loading reservations…</span>
+          </div>
+        {/if}
         <div class="d-flex justify-content-between align-items-center mb-3">
           <button class="btn btn-outline-secondary" on:click={() => changeMonth(-1)}>‹ Previous</button>
           <h2 class="h4 mb-0">{monthLabel()}</h2>
           <button class="btn btn-outline-secondary" on:click={() => changeMonth(1)}>Next ›</button>
         </div>
+        <div class="calendar-scroll">
         <div class="calendar-grid day-head">
           {#each ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as d}
             <div class="day-name">{d}</div>
@@ -1073,18 +1132,18 @@
             </div>
           {/each}
         </div>
+        </div>
       </section>
     {:else if tab === 'list'}
       <section class="card shadow-sm p-3">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
           <h2 class="h4 mb-0">Reservations</h2>
-          <div class="d-flex align-items-center gap-2" role="group" aria-label="Jump to a date">
+          <div class="d-flex flex-wrap align-items-center gap-2" role="group" aria-label="Jump to a date">
             <button class="btn btn-sm btn-outline-secondary" aria-label="Previous day" on:click={() => shiftListAnchor(-1)}>‹ Prev</button>
             <input class="form-control form-control-sm list-date-input" type="date" aria-label="Jump to date" value={listAnchor} on:change={(e) => setListAnchor(e.currentTarget.value)} />
             <button class="btn btn-sm btn-outline-secondary" aria-label="Next day" on:click={() => shiftListAnchor(1)}>Next ›</button>
             <button class="btn btn-sm btn-outline-primary" on:click={jumpToToday}>Today</button>
           </div>
-          <button class="btn btn-primary" on:click={() => openNewReservation()}>New Reservation</button>
         </div>
         {#if listDaySections.length === 0}
           <p class="text-muted">No reservations from {fmtDayHeading(listAnchor)} onward.</p>
@@ -1094,14 +1153,14 @@
               <tbody>
                 {#each listDaySections as group (group.key)}
                   <tr class="date-row" class:today={group.key === todayKey} data-day={group.key}>
-                    <th colspan="5">
+                    <th colspan="4">
                       <span>{fmtDayHeading(group.key)}</span>
                       {#if group.key === todayKey}<span class="badge text-bg-primary ms-2">Today</span>{/if}
                     </th>
                   </tr>
                   {#if group.clusters.length === 0}
                     <tr class="empty-row">
-                      <td colspan="5" class="text-muted">No reservations</td>
+                      <td colspan="4" class="text-muted">No reservations</td>
                     </tr>
                   {/if}
                   {#each group.clusters as cluster (cluster.key)}
@@ -1120,11 +1179,6 @@
                         {/each}
                       </td>
                       <td>{cluster.title}</td>
-                      <td class="text-end">
-                        {#if cluster.reservations.length === 1}
-                          <button class="btn btn-sm btn-outline-danger" on:click|stopPropagation={() => cancelReservation(cluster.reservations[0].referenceNumber)}>Cancel</button>
-                        {/if}
-                      </td>
                     </tr>
                   {/each}
                 {/each}
@@ -1145,6 +1199,54 @@
             </div>
             <div class="modal-body">
               <div class="vstack gap-3">
+          <div class="row g-3 align-items-start when-fields">
+            <div class="col-12 col-lg-5">
+              <div class="date-picker" role="group" aria-label="Choose a reservation date">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                  <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="Previous month" on:click={() => shiftPickerMonth(-1)}>‹</button>
+                  <strong class="small">{pickerLabel()}</strong>
+                  <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="Next month" on:click={() => shiftPickerMonth(1)}>›</button>
+                </div>
+                <div class="picker-grid">
+                  {#each ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as d}
+                    <div class="day-name">{d}</div>
+                  {/each}
+                </div>
+                <div class="picker-grid">
+                  {#each pickerDays as cell (cell.key)}
+                    <button
+                      type="button"
+                      class="picker-day"
+                      class:outside={!cell.inMonth}
+                      class:today={cell.today}
+                      class:selected={cell.key === form.date}
+                      aria-label={cell.key}
+                      aria-pressed={cell.key === form.date}
+                      on:click={() => pickDate(cell.key)}
+                    >{cell.date.getDate()}</button>
+                  {/each}
+                </div>
+              </div>
+            </div>
+            <div class="col-12 col-lg-7">
+              <div class="vstack gap-3">
+                <div>
+                  <label class="form-label" for="form-date">Date <span class="text-danger" aria-hidden="true">*</span></label>
+                  <input id="form-date" class="form-control" type="date" bind:value={form.date} />
+                </div>
+                <div class="row g-3">
+                  <div class="col">
+                    <label class="form-label" for="form-start">Start <span class="text-danger" aria-hidden="true">*</span></label>
+                    <input id="form-start" class="form-control" type="time" bind:value={form.start} />
+                  </div>
+                  <div class="col">
+                    <label class="form-label" for="form-end">End <span class="text-danger" aria-hidden="true">*</span></label>
+                    <input id="form-end" class="form-control" type="time" bind:value={form.end} />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
           {#if editingRef}
             <div>
               <div class="form-label">Tool <span class="text-danger" aria-hidden="true">*</span></div>
@@ -1153,26 +1255,42 @@
                 <div style="max-height: 240px; overflow-y: auto;">
                   {#each filteredEditResources as r}
                     {@const statusId = Number(r.statusId)}
+                    {@const historyUrl = historyLink(r)}
                     <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1} class:red-tagged={statusId !== 1}>
                       <input class="form-check-input" type="radio" name="editResource" value={String(r.resourceId)} bind:group={form.resourceId} disabled={statusId !== 1} />
                       <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
                       <span class="flex-grow-1">{r.name}</span>
-                      {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && r.historyUrl}
-                        <a href={r.historyUrl} target="_blank" rel="noreferrer" class="small">maint. history</a>
+                      {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && historyUrl}
+                        <a href={historyUrl} target="_blank" rel="noreferrer" class="small">maint. history</a>
                       {/if}
                     </label>
                   {/each}
                 </div>
               </div>
-              {#if selectedEditResource?.imageUrl}
+              {#if selectedEditResource}
+                {@const tutorialUrl = tutorialLink(selectedEditResource)}
                 {#key selectedEditResource.resourceId}
-                  <div class="d-flex align-items-center gap-3 p-2 mt-2 border rounded bg-light">
-                    <img class="rounded" style="width: 72px; height: 72px; object-fit: cover;" src={selectedEditResource.imageUrl} alt={selectedEditResource.name} />
-                    <div>
-                      <strong>{selectedEditResource.name}</strong>
-                      <div class="text-muted">{selectedEditResource.area || ''}</div>
-                    </div>
-                  </div>
+                  <ul class="selected-tools list-unstyled mt-2 mb-0">
+                    <li class="selected-tool">
+                      <span class="selected-tool-name">
+                        {#if selectedEditResource.imageUrl}
+                          <img class="selected-tool-image" src={selectedEditResource.imageUrl} alt={selectedEditResource.name} />
+                        {/if}
+                        <span>
+                          <strong>{selectedEditResource.name}</strong>
+                          {#if selectedEditResource.area}<div class="text-muted small">{selectedEditResource.area}</div>{/if}
+                        </span>
+                      </span>
+                      <span class="selected-tool-status">{statusText(selectedEditResource)}</span>
+                      <span class="selected-tool-action">
+                        {#if tutorialUrl}
+                          <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${selectedEditResource.name} tutorial`} aria-label={`${selectedEditResource.name} tutorial`}>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
+                          </a>
+                        {/if}
+                      </span>
+                    </li>
+                  </ul>
                 {/key}
               {/if}
             </div>
@@ -1186,17 +1304,28 @@
                 {/each}
               </select>
               {#if selectedArea}
-                <p class="text-muted mt-2 mb-0">This will create reservations for {selectedAreaResources.length} reservable tool(s): {selectedAreaResources.map(r => r.name).join(', ')}</p>
-                {#if selectedAreaResources.some((r) => r.imageUrl)}
-                  <div class="d-flex flex-wrap gap-2 mt-2">
-                    {#each selectedAreaResources.filter((r) => r.imageUrl) as r (r.resourceId)}
-                      <figure class="card p-2 mb-0" style="width: 110px;">
-                        <img class="card-img-top rounded" style="height: 74px; object-fit: cover;" src={r.imageUrl} alt={r.name} />
-                        <figcaption class="small text-muted">{r.name}</figcaption>
-                      </figure>
-                    {/each}
-                  </div>
-                {/if}
+                <p class="text-muted mt-2 mb-1">This will create reservations for {selectedAreaResources.length} reservable tool(s)</p>
+                <ul class="selected-tools list-unstyled mb-0">
+                  {#each selectedAreaResources as r (r.resourceId)}
+                    {@const tutorialUrl = tutorialLink(r)}
+                    <li class="selected-tool">
+                      <span class="selected-tool-name">
+                        {#if r.imageUrl}
+                          <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                        {/if}
+                        <span>{r.name}</span>
+                      </span>
+                      <span class="selected-tool-status">{statusText(r)}</span>
+                      <span class="selected-tool-action">
+                        {#if tutorialUrl}
+                          <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
+                          </a>
+                        {/if}
+                      </span>
+                    </li>
+                  {/each}
+                </ul>
               {/if}
             </div>
             <div class="text-center">
@@ -1209,12 +1338,13 @@
                 <div style="max-height: 240px; overflow-y: auto;">
                   {#each filteredCreateResources as r}
                     {@const statusId = Number(r.statusId)}
+                    {@const historyUrl = historyLink(r)}
                     <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1} class:red-tagged={statusId !== 1}>
                       <input class="form-check-input" type="checkbox" value={String(r.resourceId)} bind:group={form.resourceIds} disabled={statusId !== 1} />
                       <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
                       <span class="flex-grow-1">{r.name}</span>
-                      {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && r.historyUrl}
-                        <a href={r.historyUrl} target="_blank" rel="noreferrer" class="small">maint. history</a>
+                      {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && historyUrl}
+                        <a href={historyUrl} target="_blank" rel="noreferrer" class="small">maint. history</a>
                       {/if}
                     </label>
                   {/each}
@@ -1222,60 +1352,31 @@
               </div>
               <div class="form-text">Select one or more green/yellow tools. Red-tagged tools are not reservable.</div>
               {#if selectedResources.length}
-                <p class="text-muted mt-2 mb-0">{selectedResources.length} tool(s) selected: {selectedResources.map(r => r.name).join(', ')}</p>
-                {#if selectedResources.some((r) => r.imageUrl)}
-                  <div class="d-flex flex-wrap gap-2 mt-2">
-                    {#each selectedResources.filter((r) => r.imageUrl) as r (r.resourceId)}
-                      <figure class="card p-2 mb-0" style="width: 110px;">
-                        <img class="card-img-top rounded" style="height: 74px; object-fit: cover;" src={r.imageUrl} alt={r.name} />
-                        <figcaption class="small text-muted">{r.name}</figcaption>
-                      </figure>
-                    {/each}
-                  </div>
-                {/if}
+                <p class="text-muted mt-2 mb-1">{selectedResources.length} tool(s) selected</p>
+                <ul class="selected-tools list-unstyled mb-0">
+                  {#each selectedResources as r (r.resourceId)}
+                    {@const tutorialUrl = tutorialLink(r)}
+                    <li class="selected-tool">
+                      <span class="selected-tool-name">
+                        {#if r.imageUrl}
+                          <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                        {/if}
+                        <span>{r.name}</span>
+                      </span>
+                      <span class="selected-tool-status">{statusText(r)}</span>
+                      <span class="selected-tool-action">
+                        {#if tutorialUrl}
+                          <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
+                          </a>
+                        {/if}
+                      </span>
+                    </li>
+                  {/each}
+                </ul>
               {/if}
             </div>
           {/if}
-          <div>
-            <label class="form-label" for="form-date">Date <span class="text-danger" aria-hidden="true">*</span></label>
-            <input id="form-date" class="form-control" type="date" bind:value={form.date} />
-            <div class="date-picker mt-2" role="group" aria-label="Choose a reservation date">
-              <div class="d-flex justify-content-between align-items-center mb-2">
-                <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="Previous month" on:click={() => shiftPickerMonth(-1)}>‹</button>
-                <strong class="small">{pickerLabel()}</strong>
-                <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="Next month" on:click={() => shiftPickerMonth(1)}>›</button>
-              </div>
-              <div class="picker-grid">
-                {#each ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as d}
-                  <div class="day-name">{d}</div>
-                {/each}
-              </div>
-              <div class="picker-grid">
-                {#each pickerDays as cell (cell.key)}
-                  <button
-                    type="button"
-                    class="picker-day"
-                    class:outside={!cell.inMonth}
-                    class:today={cell.today}
-                    class:selected={cell.key === form.date}
-                    aria-label={cell.key}
-                    aria-pressed={cell.key === form.date}
-                    on:click={() => pickDate(cell.key)}
-                  >{cell.date.getDate()}</button>
-                {/each}
-              </div>
-            </div>
-          </div>
-          <div class="row g-3">
-            <div class="col">
-              <label class="form-label" for="form-start">Start <span class="text-danger" aria-hidden="true">*</span></label>
-              <input id="form-start" class="form-control" type="time" bind:value={form.start} />
-            </div>
-            <div class="col">
-              <label class="form-label" for="form-end">End <span class="text-danger" aria-hidden="true">*</span></label>
-              <input id="form-end" class="form-control" type="time" bind:value={form.end} />
-            </div>
-          </div>
           <div class="d-flex align-items-center">
             <button
               type="button"
@@ -1322,21 +1423,23 @@
               {/if}
             </div>
           {/if}
-          <div class="d-flex gap-2">
-            <button class="btn btn-primary" disabled={submitting} on:click={submitReservation}>
-              {submitting ? 'Saving...' : editingRef ? 'Update reservation' : 'Create reservation'}
-            </button>
-            {#if editingRef}
-              <button class="btn btn-outline-secondary" disabled={submitting} on:click={cancelEdit}>
-                Cancel
-              </button>
-              <button class="btn btn-outline-danger" disabled={submitting} on:click={() => cancelReservation(editingRef)}>
-                Delete reservation
-              </button>
-            {/if}
-          </div>
-              <p class="form-text text-danger mb-0 required-note"><span aria-hidden="true">*</span> indicates required fields</p>
               </div>
+            </div>
+            <div class="modal-footer d-flex flex-wrap align-items-center justify-content-start gap-2">
+              <div class="d-flex flex-wrap gap-2">
+                <button class="btn btn-primary" disabled={submitting} on:click={submitReservation}>
+                  {submitting ? 'Saving...' : editingRef ? 'Update reservation' : 'Create reservation'}
+                </button>
+                {#if editingRef}
+                  <button class="btn btn-outline-secondary" disabled={submitting} on:click={cancelEdit}>
+                    Cancel
+                  </button>
+                  <button class="btn btn-outline-danger" disabled={submitting} on:click={() => cancelReservation(editingRef)}>
+                    Delete reservation
+                  </button>
+                {/if}
+              </div>
+              <p class="form-text text-danger mb-0 required-note"><span aria-hidden="true">*</span> indicates required fields</p>
             </div>
           </div>
         </div>
@@ -1346,7 +1449,7 @@
       <section class="card shadow-sm p-3">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
           <h2 class="h4 mb-0">Resources</h2>
-          <div class="d-flex align-items-center gap-3">
+          <div class="d-flex flex-wrap align-items-center gap-2 gap-sm-3">
             <label class="form-label mb-0 small" for="resource-sort">Sort by</label>
             <select id="resource-sort" class="form-select form-select-sm resource-sort" bind:value={resourceSort}>
               <option value="name">Name (A–Z)</option>
@@ -1441,16 +1544,54 @@
     transition: transform 0.15s ease;
   }
   .more-toggle[aria-expanded='true'] .chevron { transform: rotate(180deg); }
+  .selected-tools { display: flex; flex-direction: column; gap: 0.5rem; }
+  .selected-tool {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.75rem;
+    border: 1px solid #dee2e6;
+    border-radius: 0.375rem;
+    padding: 0.5rem;
+  }
+  .selected-tool-name { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
+  .selected-tool-image {
+    width: 48px;
+    height: 48px;
+    object-fit: cover;
+    border-radius: 0.25rem;
+    flex: none;
+  }
+  .selected-tool-status { text-align: center; color: #6c757d; font-size: 0.85rem; }
+  .selected-tool-action { justify-self: end; }
+  .tutorial-link { display: inline-flex; color: #0b5c72; }
+  .tutorial-link:hover,
+  .tutorial-link:focus-visible { color: #063a4a; }
+  .calendar-view { position: relative; }
+  .calendar-loading {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: inherit;
+    background: rgba(255, 255, 255, 0.7);
+    color: #0b5c72;
+    font-size: 0.9rem;
+  }
   .date-picker {
     border: 1px solid #dee2e6;
     border-radius: 0.375rem;
     padding: 0.5rem;
-    max-width: 20rem;
+    width: 100%;
     background: #fff;
   }
   .picker-grid {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
+    grid-template-columns: repeat(7, minmax(0, 1fr));
     gap: 2px;
   }
   .picker-grid .day-name {
@@ -1525,9 +1666,13 @@
   .dot-red { background-color: #dc3545; }
   .dot-secondary { background-color: #adb5bd; }
 
+  .calendar-scroll {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
   .calendar-grid {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
+    grid-template-columns: repeat(7, minmax(0, 1fr));
     border-left: 1px solid #dee2e6;
     border-top: 1px solid #dee2e6;
   }
@@ -1540,6 +1685,7 @@
     border-right: 1px solid #dee2e6;
   }
   .day-cell {
+    min-width: 0;
     min-height: 96px;
     border-right: 1px solid #dee2e6;
     border-bottom: 1px solid #dee2e6;
@@ -1575,5 +1721,31 @@
     color: #0b5c72;
     text-decoration: underline;
     cursor: pointer;
+  }
+
+  /* Phones: keep the calendar cells legible (scroll sideways instead of
+     squishing seven columns), enlarge tap targets and stop iOS zooming in on
+     focused inputs. */
+  @media (max-width: 575.98px) {
+    .calendar-scroll .calendar-grid { min-width: 34rem; }
+    .calendar-scroll .day-cell { min-height: 76px; }
+    .day-head .day-name { padding: 0.4rem 0.2rem; font-size: 0.75rem; }
+    .cal-event { padding: 0.25rem 0.4rem; }
+    .more { font-size: 0.75rem; padding: 0.2rem 0; }
+    .form-control,
+    .form-select,
+    .form-control-sm,
+    .form-select-sm,
+    input[type='date'],
+    input[type='time'] { font-size: 1rem; }
+    .btn-sm { min-height: 2.5rem; }
+    .picker-day { padding: 0.5rem 0; font-size: 0.95rem; }
+    .chip-remove { padding: 0 0.4rem; font-size: 1.2rem; }
+    .selected-tool {
+      grid-template-columns: minmax(0, 1fr) auto;
+      row-gap: 0.35rem;
+    }
+    .selected-tool-status { grid-column: 1 / -1; grid-row: 2; text-align: left; }
+    .resource-sort { width: 100%; }
   }
 </style>
