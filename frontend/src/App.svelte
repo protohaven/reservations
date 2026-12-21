@@ -32,6 +32,11 @@
   let viewYear = new Date().getFullYear();
   let viewMonth = new Date().getMonth();
 
+  // Inline date picker shown under the date input on the reservation form.
+  let pickerYear = new Date().getFullYear();
+  let pickerMonth = new Date().getMonth();
+  let pickerSyncedDate = '';
+
   let form = defaultForm();
   let devLogin = { email: '', name: '', roles: 'Admin' };
 
@@ -262,6 +267,25 @@
     return new Date(viewYear, viewMonth, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
   }
 
+  function pickerLabel() {
+    return new Date(pickerYear, pickerMonth, 1).toLocaleDateString(undefined, {
+      month: 'long',
+      year: 'numeric'
+    });
+  }
+
+  function shiftPickerMonth(delta) {
+    const next = new Date(pickerYear, pickerMonth + delta, 1);
+    pickerYear = next.getFullYear();
+    pickerMonth = next.getMonth();
+  }
+
+  function pickDate(key) {
+    if (!key) return;
+    pickerSyncedDate = key;
+    form.date = key;
+  }
+
   function monthStart() {
     return new Date(viewYear, viewMonth, 1);
   }
@@ -387,6 +411,17 @@
 
   $: sortedResources =
     resourceSort === 'state' ? sortResourcesByState(resources) : sortToolsByName(resources);
+  // Follow the form's date (default, edited reservation, typed input) so the
+  // embedded picker always opens on the selected month.
+  $: if (form.date && form.date !== pickerSyncedDate) {
+    pickerSyncedDate = form.date;
+    const parsed = parseIsoDate(form.date);
+    if (!isNaN(parsed)) {
+      pickerYear = parsed.getFullYear();
+      pickerMonth = parsed.getMonth();
+    }
+  }
+  $: pickerDays = buildCalendar(pickerYear, pickerMonth, []);
   $: todayKey = isoDate(new Date());
   $: calendarCells = buildCalendar(viewYear, viewMonth, reservations);
   $: clusteredReservations = clusterReservations(reservations);
@@ -1046,6 +1081,32 @@
           <div>
             <label class="form-label" for="form-date">Date <span class="text-danger" aria-hidden="true">*</span></label>
             <input id="form-date" class="form-control" type="date" bind:value={form.date} />
+            <div class="date-picker mt-2" role="group" aria-label="Choose a reservation date">
+              <div class="d-flex justify-content-between align-items-center mb-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="Previous month" on:click={() => shiftPickerMonth(-1)}>‹</button>
+                <strong class="small">{pickerLabel()}</strong>
+                <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="Next month" on:click={() => shiftPickerMonth(1)}>›</button>
+              </div>
+              <div class="picker-grid">
+                {#each ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as d}
+                  <div class="day-name">{d}</div>
+                {/each}
+              </div>
+              <div class="picker-grid">
+                {#each pickerDays as cell (cell.key)}
+                  <button
+                    type="button"
+                    class="picker-day"
+                    class:outside={!cell.inMonth}
+                    class:today={cell.today}
+                    class:selected={cell.key === form.date}
+                    aria-label={cell.key}
+                    aria-pressed={cell.key === form.date}
+                    on:click={() => pickDate(cell.key)}
+                  >{cell.date.getDate()}</button>
+                {/each}
+              </div>
+            </div>
           </div>
           <div class="row g-3">
             <div class="col">
@@ -1100,6 +1161,7 @@
               </button>
             {/if}
           </div>
+          <p class="form-text text-danger mb-0 required-note"><span aria-hidden="true">*</span> indicates required fields</p>
         </div>
       </section>
     {:else if tab === 'admin' && admin}
@@ -1153,6 +1215,43 @@
 
 <style>
   .resource-sort { width: 10rem; }
+  .required-note { font-size: 0.85rem; }
+  .date-picker {
+    border: 1px solid #dee2e6;
+    border-radius: 0.375rem;
+    padding: 0.5rem;
+    max-width: 20rem;
+    background: #fff;
+  }
+  .picker-grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 2px;
+  }
+  .picker-grid .day-name {
+    text-align: center;
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: #6c757d;
+    padding: 0.1rem 0;
+  }
+  .picker-day {
+    border: 0;
+    background: transparent;
+    border-radius: 4px;
+    padding: 0.25rem 0;
+    font-size: 0.8rem;
+    color: #212529;
+    line-height: 1.2;
+  }
+  .picker-day:hover { background: #e9ecef; }
+  .picker-day.outside { color: #adb5bd; }
+  .picker-day.today { box-shadow: inset 0 0 0 1px var(--bs-primary, #68c8e1); }
+  .picker-day.selected {
+    background: #0b5c72;
+    color: #fff;
+  }
+  .picker-day.selected.outside { color: #fff; }
   .reservation-row { cursor: pointer; }
   .reservation-row.focused { background-color: #fff3cd; }
   .list-date-input { width: 11rem; }

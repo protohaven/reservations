@@ -463,6 +463,42 @@ describe('reservations app', () => {
       });
   });
 
+  it('embeds a calendar picker under the reservation date input', () => {
+    mountApp({ hash: 'new' });
+
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const tomorrowKey = localKey(tomorrow);
+    const thisMonthDay = localKey(new Date(tomorrow.getFullYear(), tomorrow.getMonth(), 15));
+    const nextMonthDay = localKey(new Date(tomorrow.getFullYear(), tomorrow.getMonth() + 1, 15));
+
+    // The picker is already visible; no click needed to open it.
+    cy.get('.date-picker').should('be.visible');
+    cy.get('#form-date').should('have.value', tomorrowKey);
+    cy.get('.date-picker .picker-day.selected').should('have.attr', 'aria-label', tomorrowKey);
+
+    cy.get(`.date-picker .picker-day[aria-label="${thisMonthDay}"]`).click();
+    cy.get('#form-date').should('have.value', thisMonthDay);
+    cy.get('.date-picker .picker-day.selected').should('have.attr', 'aria-label', thisMonthDay);
+
+    // Month navigation does not change the chosen date until a day is picked.
+    cy.contains('.date-picker button', '›').click();
+    cy.get('#form-date').should('have.value', thisMonthDay);
+    cy.get(`.date-picker .picker-day[aria-label="${nextMonthDay}"]`).click();
+    cy.get('#form-date').should('have.value', nextMonthDay);
+  });
+
+  it('notes below the submit button that asterisks mark required fields', () => {
+    mountApp({ hash: 'new' });
+
+    cy.contains('button', 'Create reservation')
+      .parent()
+      .next('.required-note')
+      .should('be.visible')
+      .and('have.class', 'text-danger')
+      .and('contain', 'indicates required fields');
+  });
+
   it('shows tool colour status in the resources tab', () => {
     mountApp({ hash: 'admin' });
 
