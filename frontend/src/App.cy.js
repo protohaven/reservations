@@ -1624,33 +1624,47 @@ describe('reservations app', () => {
     });
   });
 
-  it('keeps the signed-in line centred with the sign out link beside it', () => {
+  it('floats the title left and stacks the signed-in info on the right', () => {
     cy.viewport(1280, 900);
     mountApp({ hash: 'calendar' });
 
     const box = (el) => el.getBoundingClientRect();
-    const centreX = (r) => (r.left + r.right) / 2;
-    const centreY = (r) => (r.top + r.bottom) / 2;
 
     cy.get('header').then(($header) => {
       const header = box($header[0]);
       cy.get('header h1').then(($title) => {
         const title = box($title[0]);
-        cy.contains('header p', 'Signed in as').then(($signed) => {
-          const signed = box($signed[0]);
-          cy.get('header button.sign-out-link')
-            .should('contain', 'Sign out')
-            .then(($out) => {
-              const out = box($out[0]);
+        cy.contains('header .signed-in-email', 'Signed in as ada@example.org').then(($email) => {
+          const email = box($email[0]);
+          cy.contains('header .signed-in-line .user-group', 'Admin').then(($group) => {
+            const group = box($group[0]);
+            cy.contains('header .signed-in-toggle', '38.5h remaining').then(($hours) => {
+              const hours = box($hours[0]);
+              cy.get('header button.sign-out-link')
+                .should('contain', 'Sign out')
+                .then(($out) => {
+                  const out = box($out[0]);
 
-              // Title left, signed-in line centred on the page.
-              expect(centreX(title)).to.be.lessThan(centreX(signed));
-              expect(centreX(signed)).to.be.closeTo(centreX(header), 4);
+                  // Title hugs the left edge, the user block hugs the right.
+                  expect(title.left).to.be.closeTo(header.left, 2);
+                  expect(email.right).to.be.closeTo(header.right, 2);
+                  expect(out.right).to.be.closeTo(header.right, 2);
+                  expect(title.right).to.be.lessThan(email.left);
 
-              // The sign out link trails the signed-in text on the same line.
-              expect(out.left).to.be.greaterThan(box($signed.find('span')[0]).right - 1);
-              expect(centreY(out)).to.be.closeTo(centreY(box($signed.find('span')[0])), 4);
+                  // Group and remaining hours share the middle line.
+                  expect(hours.left).to.be.greaterThan(group.right - 1);
+                  expect((hours.top + hours.bottom) / 2).to.be.closeTo(
+                    (group.top + group.bottom) / 2,
+                    4
+                  );
+
+                  // Email, then group/hours, then sign out on its own line.
+                  expect(group.top).to.be.at.least(email.bottom - 1);
+                  expect(out.top).to.be.at.least(group.bottom - 1);
+                  expect(out.top).to.be.at.least(hours.bottom - 1);
+                });
             });
+          });
         });
       });
     });
@@ -1660,6 +1674,12 @@ describe('reservations app', () => {
     mountApp({ hash: 'calendar' });
 
     cy.contains('header .signed-in-line', '38.5h remaining').should('be.visible');
+    cy.get('.header-limits').should('not.exist');
+
+    // The email and group lines do not open the stats card.
+    cy.contains('header .signed-in-email', 'Signed in as ada@example.org').click();
+    cy.get('.header-limits').should('not.exist');
+    cy.contains('header .user-group', 'Admin').click();
     cy.get('.header-limits').should('not.exist');
 
     cy.contains('header button.signed-in-toggle', '38.5h remaining').click();

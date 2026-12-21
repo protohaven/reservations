@@ -110,6 +110,9 @@
   let toolMenuOpen = false;
   let limitSummary = null;
   let limitsOpen = false;
+  // Group/role label shown under the signed-in email, derived from the OIDC
+  // roles on the session user.
+  $: userGroup = (me?.roles?.length ? me.roles : admin ? ['Admin'] : []).join(', ');
   // Title, description and the limits/usage summary stay tucked away behind
   // the "More" chevron so the booking form stays compact.
   let showMore = false;
@@ -1392,7 +1395,9 @@
         toolMenuOpen = false;
       }
     }
-    if (limitsOpen && !closest('.signed-in-line') && !closest('.header-limits')) {
+    // Only the reservation-hours toggle (not the email/group lines) owns the
+    // stats popover; clicking anywhere else dismisses it.
+    if (limitsOpen && !closest('.signed-in-toggle') && !closest('.header-limits')) {
       limitsOpen = false;
     }
   }
@@ -1470,25 +1475,31 @@
   </div>
 {:else}
   <div class="container py-4">
-    <header class="row align-items-center gy-2 mb-3">
-      <div class="col-12 col-lg-3">
-        <h1 class="h2 text-primary mb-0">{config?.appName || 'Reservations'}</h1>
-      </div>
-      <div class="col-12 col-lg-6 text-center position-relative">
-        <p class="text-muted mb-0 signed-in-line">
-          <button
-            type="button"
-            class="signed-in-toggle"
-            aria-expanded={limitsOpen}
-            aria-controls="header-limits"
-            title="Show reservation hours"
-            on:click={() => (limitsOpen = !limitsOpen)}
-          >
-            <span>Signed in as {me.email} {admin ? '• Admin' : ''}</span>
+    <header class="header-bar d-flex justify-content-between align-items-start gap-2 mb-3">
+      <h1 class="h2 text-primary mb-0 header-title">{config?.appName || 'Reservations'}</h1>
+      <div class="header-user text-end position-relative ms-auto">
+        <p class="text-muted mb-0 signed-in-email">
+          <span>Signed in as {me.email}</span>
+        </p>
+        {#if userGroup || limitSummary}
+          <p class="text-muted mb-0 signed-in-line">
+            {#if userGroup}<span class="user-group">{userGroup}</span>{/if}
+            {#if userGroup && limitSummary}<span class="meta-sep">•</span>{/if}
             {#if limitSummary}
-              <span class="remaining-hours">• {fmtHours(limitSummary.remainingHoursThisWeek)} remaining</span>
+              <button
+                type="button"
+                class="signed-in-toggle"
+                aria-expanded={limitsOpen}
+                aria-controls="header-limits"
+                title="Show reservation hours"
+                on:click={() => (limitsOpen = !limitsOpen)}
+              >
+                <span class="remaining-hours">{fmtHours(limitSummary.remainingHoursThisWeek)} remaining</span>
+              </button>
             {/if}
-          </button>
+          </p>
+        {/if}
+        <p class="mb-0">
           <button type="button" class="btn btn-link btn-sm p-0 align-baseline sign-out-link" on:click={logout}>Sign out</button>
         </p>
         {#if limitsOpen && limitSummary}
@@ -2126,7 +2137,9 @@
 
 <style>
   .resource-sort { width: 12.5rem; }
-  .sign-out-link { margin-left: 0.5rem; }
+  .header-user { line-height: 1.4; }
+  .user-group { font-weight: 600; }
+  .meta-sep { margin: 0 0.25rem; }
   .signed-in-toggle {
     border: 0;
     background: none;
@@ -2141,8 +2154,7 @@
   .header-limits {
     position: absolute;
     top: 100%;
-    left: 50%;
-    transform: translateX(-50%);
+    right: 0;
     z-index: 1040;
     min-width: 16rem;
     margin-top: 0.35rem;
@@ -2150,6 +2162,7 @@
     box-shadow: 0 0.5rem 1rem rgba(0, 0, 0, 0.15);
   }
   @media (min-width: 992px) {
+    .signed-in-email,
     .signed-in-line { white-space: nowrap; }
   }
   .sort-header {
