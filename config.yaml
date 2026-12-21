@@ -122,4 +122,5 @@ airtable:
       reservable: ${AIRTABLE_TOOL_RESERVABLE_FIELD:-Reservable}
       image: ${AIRTABLE_TOOL_IMAGE_FIELD:-Image}
       history: ${AIRTABLE_TOOL_HISTORY_FIELD:-History}
+      tutorial: ${AIRTABLE_TOOL_TUTORIAL_FIELD:-Tutorial}
       booked_resource_id: ${AIRTABLE_TOOL_BOOKED_RESOURCE_ID_FIELD:-BookedResourceId}
