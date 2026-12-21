@@ -1514,6 +1514,7 @@
                           <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
                         </button>
                       {/if}
+                      <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
                       <span>
                         <strong>{r.name}</strong>
                         {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
