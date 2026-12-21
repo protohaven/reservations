@@ -195,6 +195,11 @@ function setHash(hash) {
   });
 }
 
+function openNewReservationModal() {
+  cy.contains('button.nav-link', 'New reservation').click();
+  cy.get('.modal[role="dialog"]').should('be.visible');
+}
+
 function mountApp({
   loggedIn = true,
   admin = true,
@@ -530,7 +535,8 @@ describe('reservations app', () => {
 
   it('keeps each selected tool preview attached to its own tool', () => {
     cy.intercept('GET', '**/tool-images/*.png', { body: tinyPng() });
-    mountApp({ hash: 'new', resources: resourcesWithImages });
+    mountApp({ hash: 'calendar', resources: resourcesWithImages });
+    openNewReservationModal();
 
     // Pick the later tool first so the next selection inserts ahead of it.
     cy.get('input[type="checkbox"][value="2"]').check();
@@ -552,7 +558,8 @@ describe('reservations app', () => {
   });
 
   it('embeds a calendar picker under the reservation date input', () => {
-    mountApp({ hash: 'new' });
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
 
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
@@ -577,7 +584,8 @@ describe('reservations app', () => {
   });
 
   it('notes below the submit button that asterisks mark required fields', () => {
-    mountApp({ hash: 'new' });
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
 
     cy.contains('button', 'Create reservation')
       .parent()
@@ -643,8 +651,8 @@ describe('reservations app', () => {
     cy.get('.calendar-grid').should('be.visible');
   });
 
-  it('shows the Resources tab to everyone at #resources, upgrading old #admin links', () => {
-    mountApp({ hash: 'admin', admin: false });
+  it('shows the Resources tab to everyone at #resources', () => {
+    mountApp({ hash: 'resources', admin: false });
 
     cy.location('hash').should('eq', '#resources');
     cy.get('.nav-tabs .nav-link.active').should('contain', 'Resources');
@@ -722,7 +730,8 @@ describe('reservations app', () => {
   });
 
   it('filters tools, disables red-tagged tools, and shows hour budget', () => {
-    mountApp({ hash: 'new' });
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
 
     cy.contains('.badge', 'or').should('be.visible');
     cy.contains('label', 'Area').should('contain', '*');
@@ -758,7 +767,8 @@ describe('reservations app', () => {
   });
 
   it('clears area when selecting tools and warns for outside business hours', () => {
-    mountApp({ hash: 'new' });
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
 
     cy.get('#form-area').select('Woodshop');
     cy.contains('p', 'This will create reservations for 3 reservable tool(s)').should('be.visible');
@@ -781,7 +791,8 @@ describe('reservations app', () => {
   });
 
   it('hides title, description and limits behind the More chevron', () => {
-    mountApp({ hash: 'new' });
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
 
     const more = cy.contains('button.more-toggle', 'More');
     more.should('have.attr', 'aria-expanded', 'false');
@@ -802,7 +813,8 @@ describe('reservations app', () => {
   });
 
   it('hides title and description for non-admin users and defaults title to name', () => {
-    mountApp({ hash: 'new', admin: false });
+    mountApp({ hash: 'calendar', admin: false });
+    openNewReservationModal();
 
     cy.contains('button', 'More').click();
     cy.contains('Weekly limit').should('be.visible');

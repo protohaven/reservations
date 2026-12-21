@@ -531,18 +531,7 @@
 
   function syncTabFromHash() {
     const requested = hashTab();
-    if (requested === 'new') {
-      // Legacy deep link: the form is a modal now, opened on top of the calendar.
-      const previous = tab;
-      tab = 'calendar';
-      window.history.replaceState(null, '', '#calendar');
-      if (me && previous === 'list') loadReservations();
-      openNewReservation();
-      return;
-    }
-    // The Resources tab used to live at #admin; keep old links working.
-    const normalized = requested === 'admin' ? 'resources' : requested;
-    const next = TABS.includes(normalized) ? normalized : 'calendar';
+    const next = TABS.includes(requested) ? requested : 'calendar';
     if (next === tab && requested === next) return;
     const previous = tab;
     tab = next;
@@ -746,14 +735,7 @@
   }
 
   function clusterBelongsToMe(cluster) {
-    const entries = cluster?.reservations || [];
-    if (entries.length) return entries.some((r) => reservationBelongsToMe(r));
-    const myId = String(me?.id || me?.sub || '');
-    const clusterId = String(cluster?.userId || cluster?.user?.id || '');
-    if (myId && clusterId) return myId === clusterId;
-    const myEmail = String(me?.email || '').toLowerCase();
-    const clusterEmail = String(cluster?.user?.email || '').toLowerCase();
-    return Boolean(myEmail) && myEmail === clusterEmail;
+    return (cluster?.reservations || []).some((r) => reservationBelongsToMe(r));
   }
 
   function clusterHasFocus(cluster) {
