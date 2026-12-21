@@ -255,7 +255,7 @@ def _sync_tools(
     reservable_field = str(get_config("airtable/fields/tools/reservable", "Reservable"))
     image_field = str(get_config("airtable/fields/tools/image", "Image"))
     history_field = str(get_config("airtable/fields/tools/history", "History"))
-    tutorial_field = str(get_config("airtable/fields/tools/tutorial", "Tutorial"))
+    tutorial_field = str(get_config("airtable/fields/tools/tutorial", "Docs"))
     booked_id_field = str(
         get_config("airtable/fields/tools/booked_resource_id", "BookedResourceId")
     )
