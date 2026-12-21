@@ -88,12 +88,84 @@ Key sections:
 - `oidc/*` — OIDC client settings matching `protohaven_api/oidc_service`
 - `booked/*` — Booked API credentials, custom attribute IDs, and optional Booked reservation polling
 - `reservations/limits/*` — per-user limits
-- `email/*` — reminder/cancellation delivery (`console` or `smtp`)
+- `email/*` — reminder/cancellation delivery (`console` or `smtp`; see [Email and SMTP setup](#email-and-smtp-setup))
 - `airtable/*` — Airtable base/token/table/field mapping and refresh interval
 
 For production, set `AUTH_DEV_MODE=false` and configure `oidc/issuer`,
 `oidc/client_id`, `oidc/client_secret`, and `oidc/redirect_uri`. Add the same
 client/redirect URI to `~/protohaven_api/config.yaml` under `oidc/clients`.
+
+## Email and SMTP setup
+
+Outgoing mail (reservation reminders and cancellation notices) defaults to the
+`console` backend, which just logs the message to the application log:
+
+```
+EMAIL to=member@example.org subject=Upcoming reservation: Woodshop body=...
+```
+
+To deliver real email, switch to the `smtp` backend and point it at your mail
+relay. The settings live under `email/*` in `config.yaml` and are fed by these
+environment variables:
+
+| Variable | `config.yaml` key | Default | Notes |
+| --- | --- | --- | --- |
+| `EMAIL_BACKEND` | `email/backend` | `console` | Set to `smtp` to send mail |
+| `EMAIL_FROM` | `email/from` | `reservations@protohaven.org` | Envelope `From`, must be a sender your relay allows |
+| `SMTP_HOST` | `email/smtp_host` | (empty) | Hostname of the SMTP relay |
+| `SMTP_PORT` | `email/smtp_port` | `587` | Use `587` (STARTTLS) or `25` (internal relay) |
+| `SMTP_USER` | `email/smtp_user` | (empty) | Leave empty for relays that don't require auth |
+| `SMTP_PASSWORD` | `email/smtp_password` | (empty) | Password or app-specific token |
+| `SMTP_TLS` | `email/smtp_tls` | `true` | Upgrades the connection with `STARTTLS` before auth/send |
+
+Put the values in `.env.secret` next to `config.yaml`, or pass them as runtime
+environment variables (preferred in Docker, since `.env.secret` baked into an
+image is readable by anyone who can pull it):
+
+```bash
+EMAIL_BACKEND=smtp
+EMAIL_FROM=reservations@protohaven.org
+SMTP_HOST=smtp.example.org
+SMTP_PORT=587
+SMTP_USER=reservations@protohaven.org
+SMTP_PASSWORD=app-specific-password
+SMTP_TLS=true
+```
+
+With Docker Compose, add the same keys to the `environment:` block of the
+`reservations` service in `compose.yaml`.
+
+Notes and troubleshooting:
+
+- Only implicit-TLS (`SMTPS` on port 465) is **not** supported. The client always
+  opens a plaintext connection and optionally issues `STARTTLS`, so use port
+  `587` with `SMTP_TLS=true`, or `SMTP_TLS=false` for a trusted internal relay.
+- Keep `SMTP_USER` empty if your relay authenticates by IP or network; a wrong
+  username makes the `AUTH` step fail and no mail is sent.
+- `EMAIL_FROM` must be an address the relay is willing to send as, otherwise
+  messages are rejected or silently dropped by the relay.
+- Changes to `config.yaml` or environment variables are read at startup, so
+  restart the service after editing them.
+- Reminder and cancellation mail are gated separately by
+  `REMINDERS_ENABLED`/`REMINDER_HOURS_BEFORE` and
+  `CANCELLATION_EMAIL_ENABLED`/`CANCELLATION_INCLUDE_ADMINS`/
+  `CANCELLATION_ADMIN_EMAILS`; enable those too if you want mail to go out.
+
+To verify delivery, set the SMTP values, restart, and watch the logs for
+`Sent email '...' to ...`.
+
+Failure handling differs by message type:
+
+- Reminders are sent by the background scheduler, which catches the error, logs
+  a traceback (`Reservation reminder sweep failed`), and retries that reservation
+  on the next sweep (every 60s). A reservation is only marked reminded after a
+  successful send.
+- Cancellation notices are sent inline while handling the cancel request and are
+  not wrapped in a `try`, so a broken SMTP configuration surfaces as a 500 on
+  `DELETE /Reservations/<ref>` and on the UI cancel action. The reservation is
+  already deleted by then, so the cancel still takes effect — but if you don't
+  want mail errors to reach users, set `CANCELLATION_EMAIL_ENABLED=false` until
+  the relay is working.
 
 ## Booked API compatibility
 
