@@ -7,7 +7,7 @@ from backend.resource_cache import cache as resource_cache
 
 
 def _tool(
-    name, code, status, reservable=True, area="area-1", history=None, tutorial=None
+    name, code, status, *, reservable=True, area="area-1", history=None, tutorial=None
 ):
     fields = {
         "Tool Name": name,
