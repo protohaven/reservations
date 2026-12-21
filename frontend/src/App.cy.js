@@ -318,6 +318,13 @@ function expectGanttRowsAligned($gantt) {
   }
 }
 
+// The timelines only span opening hours, so the current-time anchor is only
+// drawn while the shop is open.
+function withinOpeningHours() {
+  const { hour } = zonedParts(new Date());
+  return hour >= BUSINESS_HOURS.start && hour < BUSINESS_HOURS.end;
+}
+
 function openNewReservationModal() {
   cy.contains('button.btn-primary', 'New Reservation').click();
   cy.get('.modal[role="dialog"]').should('be.visible');
@@ -2210,7 +2217,14 @@ describe('reservations app', () => {
       ]
     });
 
-    // Every booked day gets one row per tool, drawn against the whole day.
+    // Every booked day gets one row per tool, drawn against opening hours.
+    cy.get(`tr.gantt-row[data-gantt-day="${tomorrowKey}"] .gantt-tick`).then(($ticks) => {
+      const labels = [...$ticks].map((tick) => tick.textContent.trim());
+      // Opening and closing time are both labelled, nothing sits outside them.
+      expect(labels[0]).to.match(/^10\s?AM$/);
+      expect(labels[labels.length - 1]).to.match(/^10\s?PM$/);
+      expect(labels).to.deep.equal(['10 AM', '12 PM', '2 PM', '4 PM', '6 PM', '8 PM', '10 PM']);
+    });
     cy.get(`tr.gantt-row[data-gantt-day="${tomorrowKey}"] .gantt`).then(($gantt) => {
       const chart = $gantt[0].getBoundingClientRect();
       expect(chart.height).to.be.at.most(120);
@@ -2229,9 +2243,9 @@ describe('reservations app', () => {
           `tr.gantt-row[data-gantt-day="${tomorrowKey}"] [data-gantt-row="1"] .gantt-bar`
         ).then(($bar) => {
           const bar = $bar[0].getBoundingClientRect();
-          // 10:00-12:00 on a 24 hour day.
-          expect(((bar.left - track.left) / track.width) * 100).to.be.closeTo((10 / 24) * 100, 1.5);
-          expect((bar.width / track.width) * 100).to.be.closeTo((2 / 24) * 100, 1.5);
+          // 10:00-12:00 against the 10:00-22:00 window: starts at the left edge.
+          expect(((bar.left - track.left) / track.width) * 100).to.be.closeTo(0, 1);
+          expect((bar.width / track.width) * 100).to.be.closeTo((2 / 12) * 100, 1.5);
         });
       }
     );
@@ -2240,11 +2254,54 @@ describe('reservations app', () => {
       .and('have.attr', 'aria-label')
       .and('contain', 'Band Saw');
 
-    // Only today's timeline carries a current-time anchor.
+    // Only today's timeline carries a current-time anchor, and only while the
+    // shop is open (the window stops at closing time).
     cy.get(`tr.gantt-row[data-gantt-day="${todayKey}"] [data-gantt-anchor="now"]`).should(
-      'be.visible'
+      withinOpeningHours() ? 'be.visible' : 'not.exist'
     );
     cy.get(`tr.gantt-row[data-gantt-day="${tomorrowKey}"] [data-gantt-anchor]`).should('not.exist');
+
+    cy.viewport(1280, 720);
+  });
+
+  it('clips day timeline bars to opening hours and drops bookings outside them', () => {
+    cy.viewport(1280, 900);
+    const todayKey = easternKey(new Date());
+    mountApp({
+      hash: 'list',
+      reservations: () => [
+        ...reservationFixtures(),
+        reservationFixture({
+          referenceNumber: 'LATE',
+          resourceId: 1,
+          startDate: relativeIso(0, 21, 0),
+          endDate: relativeIso(0, 23, 30)
+        }),
+        reservationFixture({
+          referenceNumber: 'EARLY',
+          resourceId: 2,
+          startDate: relativeIso(0, 7, 0),
+          endDate: relativeIso(0, 9, 0)
+        })
+      ]
+    });
+
+    const todayChart = `tr.gantt-row[data-gantt-day="${todayKey}"]`;
+    // 21:00-23:30 runs past closing: only 21:00-22:00 is drawn, at the edge.
+    cy.get(`${todayChart} [data-gantt-row="1"] .gantt-track`).then(($track) => {
+      const track = $track[0].getBoundingClientRect();
+      cy.get(`${todayChart} [data-gantt-row="1"] .gantt-bar`)
+        .should('have.length', 1)
+        .then(($bar) => {
+          const bar = $bar[0].getBoundingClientRect();
+          expect(((bar.left - track.left) / track.width) * 100).to.be.closeTo((11 / 12) * 100, 1.5);
+          expect((bar.width / track.width) * 100).to.be.closeTo((1 / 12) * 100, 1.5);
+          expect(bar.right).to.be.closeTo(track.right, 1.5);
+        });
+    });
+    // 07:00-09:00 ends before opening, so the tool has no row at all.
+    cy.get(`${todayChart} [data-gantt-row="2"]`).should('not.exist');
+    cy.get(`${todayChart} [data-gantt-row]`).should('have.length', 1);
 
     cy.viewport(1280, 720);
   });
@@ -2280,15 +2337,17 @@ describe('reservations app', () => {
     cy.get('tr.reservation-row.gantt-highlight').should('not.exist');
 
     // An anchor spans the day, so the whole day's rows light up with it.
-    cy.get(`tr.gantt-row[data-gantt-day="${todayKey}"] [data-gantt-anchor="now"]`).trigger(
-      'mouseenter'
-    );
-    cy.get('tr.reservation-row.gantt-highlight').should('have.length.at.least', 1);
-    cy.get('tr.reservation-row.gantt-highlight').should('contain', 'Table Saw');
-    cy.get(`tr.gantt-row[data-gantt-day="${todayKey}"] [data-gantt-anchor="now"]`).trigger(
-      'mouseleave'
-    );
-    cy.get('tr.reservation-row.gantt-highlight').should('not.exist');
+    if (withinOpeningHours()) {
+      cy.get(`tr.gantt-row[data-gantt-day="${todayKey}"] [data-gantt-anchor="now"]`).trigger(
+        'mouseenter'
+      );
+      cy.get('tr.reservation-row.gantt-highlight').should('have.length.at.least', 1);
+      cy.get('tr.reservation-row.gantt-highlight').should('contain', 'Table Saw');
+      cy.get(`tr.gantt-row[data-gantt-day="${todayKey}"] [data-gantt-anchor="now"]`).trigger(
+        'mouseleave'
+      );
+      cy.get('tr.reservation-row.gantt-highlight').should('not.exist');
+    }
 
     cy.viewport(1280, 720);
   });
@@ -2311,6 +2370,11 @@ describe('reservations app', () => {
     cy.get('[data-gantt="modal"] .gantt').then(($gantt) => expectGanttRowsAligned($gantt));
     cy.get('[data-gantt="modal"] [data-gantt-row="1"] .gantt-bar').should('have.length', 1);
     cy.get('[data-gantt="modal"] [data-gantt-row="2"]').should('not.exist');
+    // The 10:00-12:00 booking's window starts at opening time, not at 09:30.
+    cy.get('[data-gantt="modal"] .gantt-tick')
+      .first()
+      .invoke('text')
+      .should('match', /^10:?00?\s?AM$/);
 
     // Start and end anchors line up with the shaded band of the new booking.
     cy.get('[data-gantt="modal"] [data-gantt-anchor="start"]').should('be.visible');

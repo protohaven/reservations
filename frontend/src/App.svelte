@@ -75,10 +75,26 @@
     return utc;
   }
 
-  function dayBoundsMs(key) {
+  function hourKey(hour) {
+    return `${String(hour).padStart(2, '0')}:00`;
+  }
+
+  // The timelines only show opening hours, so a day's window runs from opening
+  // to closing time instead of midnight to midnight.
+  function timelineHours(cfg) {
+    const businessHours = cfg?.businessHours || { start: 10, end: 22 };
+    const start = Number(businessHours.start);
+    const end = Number(businessHours.end);
     return {
-      start: easternWallToMs(key, '00:00'),
-      end: easternWallToMs(shiftIsoDate(key, 1), '00:00')
+      start: Number.isFinite(start) ? start : 10,
+      end: Number.isFinite(end) ? end : 22
+    };
+  }
+
+  function dayWindowMs(key, hours) {
+    return {
+      start: easternWallToMs(key, hourKey(hours.start)),
+      end: easternWallToMs(key, hourKey(hours.end))
     };
   }
 
@@ -380,8 +396,10 @@
   }
 
   // The modal's timeline shows the reservation being edited plus a quarter of
-  // it either side, widened to take in any booking that lands in that padding.
-  function ganttWindowFor(range, bars) {
+  // it either side, widened to take in any booking that lands in that padding
+  // and trimmed back to opening hours. A booking that sits outside opening
+  // hours keeps its own window, so the thing being edited is never cut off.
+  function ganttWindowFor(range, bars, hours) {
     if (!range) return null;
     const span = Math.max(range.end - range.start, GANTT_MINUTE);
     const pad = Math.max(30 * GANTT_MINUTE, span * 0.25);
@@ -396,13 +414,19 @@
     start = Math.floor(start / GANTT_HOUR) * GANTT_HOUR;
     end = Math.ceil(end / GANTT_HOUR) * GANTT_HOUR;
     if (end - start < 2 * GANTT_HOUR) end = start + 2 * GANTT_HOUR;
+    const openStart = easternWallToMs(isoDate(new Date(range.start)), hourKey(hours.start));
+    const closeEnd = easternWallToMs(isoDate(new Date(range.end)), hourKey(hours.end));
+    if (closeEnd > openStart) {
+      start = Math.max(start, Math.min(openStart, range.start));
+      end = Math.min(end, Math.max(closeEnd, range.end));
+    }
     return { start, end };
   }
 
   // Timeline for one day of the Reservations list: one row per tool booked
-  // that day, every bar clamped to the day.
-  function dayGanttChart(dayKey, list, today, now) {
-    const bounds = dayBoundsMs(dayKey);
+  // during opening hours that day, every bar clamped to the window.
+  function dayGanttChart(dayKey, list, today, now, hours) {
+    const bounds = dayWindowMs(dayKey, hours);
     const rows = new Map();
     const bars = [];
     for (const reservation of list || []) {
@@ -1015,6 +1039,9 @@
   $: listDayGroups = groupClustersByDate(listClusters);
   $: listDaySections = withEmptyDays(listDayGroups, todayKey, listAnchor);
 
+  // --- Reservation timelines --------------------------------------------
+  $: timelineWindow = timelineHours(config);
+
   // --- Reservations list timelines ---------------------------------------
   // Which tool row of a day's timeline is highlighted in the list, if any.
   let ganttHover = { dayKey: '', rowId: null };
@@ -1023,10 +1050,10 @@
     ganttHover = rowId ? { dayKey, rowId } : { dayKey: '', rowId: null };
   }
 
-  function clusterHasGanttRow(dayKey, cluster, hover) {
+  function clusterHasGanttRow(dayKey, cluster, hover, hours) {
     if (!hover?.rowId || hover.dayKey !== dayKey) return false;
     if (hover.rowId === '*') return true;
-    const bounds = dayBoundsMs(dayKey);
+    const bounds = dayWindowMs(dayKey, hours);
     return (cluster?.reservations || []).some(
       (reservation) =>
         reservationToolId(reservation) === hover.rowId && overlapsRange(reservation, bounds)
@@ -1041,7 +1068,9 @@
     if (!ganttHover.rowId) return keys;
     for (const group of listDaySections) {
       for (const cluster of group.clusters) {
-        if (clusterHasGanttRow(group.key, cluster, ganttHover)) keys.add(cluster.key);
+        if (clusterHasGanttRow(group.key, cluster, ganttHover, timelineWindow)) {
+          keys.add(cluster.key);
+        }
       }
     }
     return keys;
@@ -1051,7 +1080,13 @@
     const charts = new Map();
     if (tab !== 'list') return charts;
     for (const group of listDaySections) {
-      const chart = dayGanttChart(group.key, visibleReservations, todayKey, nowMs);
+      const chart = dayGanttChart(
+        group.key,
+        visibleReservations,
+        todayKey,
+        nowMs,
+        timelineWindow
+      );
       if (chart.rows.length) charts.set(group.key, chart);
     }
     return charts;
@@ -1130,7 +1165,7 @@
     editingRefs,
     formRange
   );
-  $: modalGanttWindow = ganttWindowFor(formRange, modalGanttBars);
+  $: modalGanttWindow = ganttWindowFor(formRange, modalGanttBars, timelineWindow);
   $: modalGanttAnchors = formRange
     ? [
         {

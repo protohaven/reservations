@@ -49,15 +49,16 @@
     return fmt(at, { hour: 'numeric' });
   }
 
-  // Ticks fall on whole multiples of the step. Eastern offsets are a whole
-  // number of hours and every step divides a day, so ticks aligned to the epoch
-  // line up with Protohaven's wall clock too.
+  // Ticks are measured from the start of the window so a day's axis always
+  // begins at opening time even when the step would not divide the epoch there
+  // (a two hour step on a UTC-aligned grid lands on 11am in Eastern time).
   function buildTicks(start, end) {
     const span = Math.max(1, end - start);
     const step = TICK_STEPS.find((candidate) => span / candidate <= 8) || 24 * HOUR;
-    const first = Math.ceil(start / step) * step;
+    const count = Math.floor(span / step + 1e-6);
     const ticks = [];
-    for (let at = first; at < end; at += step) {
+    for (let i = 0; i <= count; i += 1) {
+      const at = start + i * step;
       ticks.push({ at, left: ((at - start) / span) * 100, label: tickLabel(at, step) });
     }
     return ticks;
@@ -88,7 +89,16 @@
       ticks: buildTicks(start, end),
       anchors: (anchorList || [])
         .filter((anchor) => anchor.at >= start && anchor.at <= end)
-        .map((anchor) => ({ ...anchor, left: pct(anchor.at) })),
+        .map((anchor) => {
+          const left = pct(anchor.at);
+          return {
+            ...anchor,
+            left,
+            // A label that hangs off the line would spill past the chart when
+            // the anchor sits on the opening or closing edge of the window.
+            labelInside: left < 18 ? 'right' : left > 82 ? 'left' : null
+          };
+        }),
       selection:
         band && bandTo > bandFrom
           ? { left: pct(bandFrom), width: Math.max(pct(bandTo) - pct(bandFrom), 0.6) }
@@ -196,6 +206,8 @@
           <button
             type="button"
             class="gantt-anchor gantt-anchor-{anchor.kind}"
+            class:label-right={anchor.labelInside === 'right'}
+            class:label-left={anchor.labelInside === 'left'}
             style={`left:${anchor.left}%`}
             data-gantt-anchor={anchor.kind}
             aria-label={anchor.label || anchor.kind}
@@ -241,6 +253,10 @@
     line-height: 1;
     color: #6c757d;
   }
+  /* The first and last ticks sit on the window edges, so keep their labels
+     inside the chart instead of centring them on the edge. */
+  .gantt-tick:first-child { transform: none; }
+  .gantt-tick:last-child { transform: translateX(-100%); }
   .gantt-labels { display: flex; flex-direction: column; }
   .gantt-row-label {
     /* The label column stacks vertically, so the shared flex-basis (a width in
@@ -377,4 +393,6 @@
     left: 0.15rem;
     color: #b02a37;
   }
+  .gantt-anchor.label-right .gantt-anchor-label { left: 0.15rem; right: auto; }
+  .gantt-anchor.label-left .gantt-anchor-label { right: 0.15rem; left: auto; }
 </style>
