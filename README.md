@@ -106,6 +106,12 @@ client/redirect URI to `~/protohaven_api/config.yaml` under `oidc/clients`.
 `code` and `state`; if it points at any other path the app has no route for it
 and the visitor gets a 404 instead of a session.
 
+With dev mode off and OIDC configured there is no landing page: anonymous
+visitors to `/` are redirected straight to the identity provider, and any
+`401` from the API sends the browser to `/auth/login`. Signing out clears the
+session and sends the browser to `auth/logout_redirect_url`
+(`LOGOUT_REDIRECT_URL`, `http://protohaven.org` by default).
+
 ## Email setup (Gmail API)
 
 Outgoing mail (reservation reminders and cancellation notices) defaults to the

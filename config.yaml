@@ -19,6 +19,8 @@ database:
 auth:
   # When true, /auth/dev-login is available and OIDC is bypassed.
   dev_mode: ${AUTH_DEV_MODE:-true}
+  # Where browsers are sent after signing out.
+  logout_redirect_url: ${LOGOUT_REDIRECT_URL:-http://protohaven.org}
   dev_roles: ${DEV_ROLES:-Admin}
   # OIDC roles (from the OIDC provider's `roles` claim) that grant admin access.
   admin_roles: ${ADMIN_ROLES:-Admin}

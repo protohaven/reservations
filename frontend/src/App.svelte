@@ -433,6 +433,11 @@
       if (!config.loggedIn) {
         me = null;
         admin = false;
+        // Production has no sign-in landing page: hand the visitor straight
+        // to the OIDC provider.
+        if (config.oidcEnabled && !config.devMode) {
+          window.location.href = '/auth/login';
+        }
         return;
       }
       const data = await api.get('/api/me');
@@ -489,10 +494,6 @@
     reservations = data.reservations || [];
   }
 
-  function login() {
-    window.location.href = '/auth/login';
-  }
-
   async function devLoginSubmit() {
     error = '';
     message = '';
@@ -507,8 +508,14 @@
   }
 
   async function logout() {
-    await api.post('/auth/logout', {});
-    window.location.href = '/';
+    let redirectTo = '/';
+    try {
+      const data = await api.post('/auth/logout', {});
+      if (data?.redirect) redirectTo = data.redirect;
+    } catch (e) {
+      error = e.message;
+    }
+    window.location.href = redirectTo;
   }
 
   function changeMonth(delta) {
@@ -778,7 +785,8 @@
           <button class="btn btn-primary" on:click={devLoginSubmit}>Dev sign in</button>
         </div>
       {:else}
-        <button class="btn btn-primary" on:click={login}>Sign in with OIDC</button>
+        <p class="text-muted mb-0">Redirecting to sign in…</p>
+        <a class="btn btn-primary mt-3" href="/auth/login">Continue to sign in</a>
       {/if}
     </div>
   </div>
