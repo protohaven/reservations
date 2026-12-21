@@ -261,22 +261,20 @@ describe('reservations app', () => {
     });
   });
 
-  it('shows duration, clustered tool names, and no area column in list view', () => {
+  it('shows duration and clustered tool names in a headerless list view', () => {
     mountApp({ hash: 'list' });
 
-    cy.get('table thead')
-      .should('contain', 'Time')
-      .and('contain', 'Duration')
-      .and('contain', 'Resource')
-      .and('contain', 'Title')
-      .and('contain', 'User')
-      .and('not.contain', 'Area');
+    cy.get('table thead').should('not.exist');
+    cy.contains('th', 'Time').should('not.exist');
+    cy.contains('th', 'Resource').should('not.exist');
+    cy.contains('th', 'User').should('not.exist');
 
     cy.contains('tbody tr', 'Table Saw')
       .should('contain', 'Planer')
       .and('contain', '2h')
       .and('contain', 'Ada Lovelace')
-      .and('not.contain', '2 tools');
+      .and('not.contain', '2 tools')
+      .and('not.contain', 'grace@example.org');
     cy.contains('tbody tr', 'Grace Hopper').should('contain', '2h 30m');
   });
 
@@ -356,8 +354,9 @@ describe('reservations app', () => {
     cy.contains('button.btn-primary', 'New Reservation')
       .should('be.visible')
       .click();
-    cy.location('hash').should('eq', '#new');
-    cy.contains('h2', 'New reservation').should('be.visible');
+    cy.location('hash').should('eq', '#list');
+    cy.get('.modal[role="dialog"]').should('be.visible');
+    cy.contains('.modal-title', 'New reservation').should('be.visible');
   });
 
   it('names placeholder-titled reservations after the reserved tool or area', () => {
@@ -443,6 +442,61 @@ describe('reservations app', () => {
       });
   });
 
+  it('groups calendar events that start at the same time in the same area', () => {
+    const day = futureDay(1);
+    const graceWoodshop = reservationFixture({
+      referenceNumber: 'G2',
+      resourceId: 3,
+      userId: 'user-2',
+      user: { id: 'user-2', email: 'grace@example.org', name: 'Grace Hopper' },
+      title: 'Grace Hopper',
+      startDate: localIso(day, 10, 0),
+      endDate: localIso(day, 11, 0),
+      resource: { ...resourceSnapshot(3), resourceId: 3 }
+    });
+    const graceMetal = reservationFixture({
+      referenceNumber: 'G3',
+      resourceId: 4,
+      userId: 'user-2',
+      user: { id: 'user-2', email: 'grace@example.org', name: 'Grace Hopper' },
+      title: 'Grace Hopper',
+      startDate: localIso(day, 10, 0),
+      endDate: localIso(day, 12, 0),
+      resource: { ...resourceSnapshot(4), resourceId: 4 }
+    });
+    const adaSaw = reservationFixture({
+      referenceNumber: 'A1',
+      resourceId: 1,
+      startDate: localIso(day, 10, 0),
+      endDate: localIso(day, 12, 0)
+    });
+    const adaPlaner = reservationFixture({
+      referenceNumber: 'A2',
+      resourceId: 2,
+      startDate: localIso(day, 10, 0),
+      endDate: localIso(day, 12, 0)
+    });
+    mountApp({
+      hash: 'calendar',
+      reservations: () => [adaSaw, adaPlaner, graceWoodshop, graceMetal]
+    });
+
+    // Woodshop bookings at 10:00 merge across users and end times; the Metal
+    // booking at the same time stays its own event.
+    cy.get('button.cal-event').should('have.length', 2);
+    cy.contains('button.cal-event', 'Ada Lovelace, Grace Hopper')
+      .should('be.visible')
+      .and('not.have.class', 'not-mine')
+      .within(() => {
+        cy.get('.badge').should('contain', '3');
+      });
+    cy.contains('button.cal-event', 'Grace Hopper')
+      .should('have.class', 'not-mine')
+      .within(() => {
+        cy.get('.badge').should('not.exist');
+      });
+  });
+
   it('mutes other members\' calendar events instead of toggling a show-all checkbox', () => {
     mountApp({ hash: 'calendar' });
 
@@ -507,7 +561,7 @@ describe('reservations app', () => {
     const nextMonthDay = localKey(new Date(tomorrow.getFullYear(), tomorrow.getMonth() + 1, 15));
 
     // The picker is already visible; no click needed to open it.
-    cy.get('.date-picker').should('be.visible');
+    cy.get('.date-picker').scrollIntoView().should('be.visible');
     cy.get('#form-date').should('have.value', tomorrowKey);
     cy.get('.date-picker .picker-day.selected').should('have.attr', 'aria-label', tomorrowKey);
 
@@ -528,13 +582,14 @@ describe('reservations app', () => {
     cy.contains('button', 'Create reservation')
       .parent()
       .next('.required-note')
+      .scrollIntoView()
       .should('be.visible')
       .and('have.class', 'text-danger')
       .and('contain', 'indicates required fields');
   });
 
   it('shows tool colour status in the resources tab', () => {
-    mountApp({ hash: 'admin' });
+    mountApp({ hash: 'resources' });
 
     cy.contains('tbody tr', 'Table Saw').contains('.status-label', 'Green');
     cy.contains('tbody tr', 'Band Saw').find('.status-dot').should('have.class', 'dot-yellow');
@@ -543,11 +598,17 @@ describe('reservations app', () => {
   });
 
   it('sorts the resources tab alphabetically by default and by tool state on demand', () => {
-    mountApp({ hash: 'admin' });
+    mountApp({ hash: 'resources' });
 
     const toolNames = ($cells) => [...$cells].map((cell) => cell.textContent.trim());
     cy.get('table tbody tr td:first-child').should(($cells) => {
       expect(toolNames($cells)).to.deep.equal(['Band Saw', 'Old Mill', 'Planer', 'Table Saw']);
+    });
+
+    cy.get('#resource-sort').select('area').should('have.value', 'area');
+    cy.get('table tbody tr td:first-child').should(($cells) => {
+      // Metal before Woodshop, alphabetically within each area.
+      expect(toolNames($cells)).to.deep.equal(['Old Mill', 'Band Saw', 'Planer', 'Table Saw']);
     });
 
     cy.get('#resource-sort').select('state').should('have.value', 'state');
@@ -558,7 +619,7 @@ describe('reservations app', () => {
   });
 
   it('links to Airtable instead of toggling tools in the resources tab', () => {
-    mountApp({ hash: 'admin' });
+    mountApp({ hash: 'resources' });
 
     cy.contains('a.edit-tools-link', 'Edit tools in Airtable')
       .should('have.attr', 'href', 'https://airtable.com/appTest/tblTools')
@@ -571,14 +632,93 @@ describe('reservations app', () => {
   it('supports back/forward navigation between tabs', () => {
     mountApp({ hash: 'list' });
 
-    cy.contains('button', 'New reservation').click();
-    cy.location('hash').should('eq', '#new');
+    cy.contains('button.nav-link', 'Calendar').click();
+    cy.location('hash').should('eq', '#calendar');
+    cy.get('.calendar-grid').should('be.visible');
     cy.go('back');
     cy.location('hash').should('eq', '#list');
     cy.contains('h2', 'Reservations').should('be.visible');
     cy.go('forward');
-    cy.location('hash').should('eq', '#new');
-    cy.contains('h2', 'New reservation').should('be.visible');
+    cy.location('hash').should('eq', '#calendar');
+    cy.get('.calendar-grid').should('be.visible');
+  });
+
+  it('shows the Resources tab to everyone at #resources, upgrading old #admin links', () => {
+    mountApp({ hash: 'admin', admin: false });
+
+    cy.location('hash').should('eq', '#resources');
+    cy.get('.nav-tabs .nav-link.active').should('contain', 'Resources');
+    cy.contains('tbody tr', 'Table Saw').should('be.visible');
+  });
+
+  it('filters calendar and list reservations by one or more areas', () => {
+    const metalBooking = reservationFixture({
+      referenceNumber: 'METAL1',
+      resourceId: 4,
+      userId: 'user-2',
+      user: { id: 'user-2', email: 'grace@example.org', name: 'Grace Hopper' },
+      title: 'Metal Worker',
+      startDate: localIso(futureDay(1), 14, 0),
+      endDate: localIso(futureDay(1), 16, 0),
+      resource: { ...resourceSnapshot(4), resourceId: 4 }
+    });
+    mountApp({
+      hash: 'calendar',
+      reservations: () => [...reservationFixtures(), metalBooking]
+    });
+
+    cy.contains('button', 'Filter by area').click();
+    cy.get('.area-filter-menu input[value="Metal"]').check();
+    cy.get('.area-chip').should('have.length', 1).and('contain', 'Metal');
+    cy.contains('button.cal-event', 'Metal Worker').should('be.visible');
+    cy.contains('button.cal-event', 'Ada Lovelace').should('not.exist');
+    cy.contains('button.cal-event', 'Grace Hopper').should('not.exist');
+
+    // Adding a second area union-filters both.
+    cy.get('.area-filter-menu input[value="Woodshop"]').check();
+    cy.get('.area-chip').should('have.length', 2);
+    cy.contains('button.cal-event', 'Ada Lovelace').should('be.visible');
+    cy.contains('button.cal-event', 'Metal Worker').should('be.visible');
+
+    // Clicking outside closes the dropdown; the filter carries over to the list tab.
+    cy.get('h1').click();
+    cy.get('.area-filter-menu').should('not.exist');
+    cy.contains('button.nav-link', 'Reservations').click();
+    cy.get('.area-chip').should('have.length', 2);
+    cy.contains('tr.reservation-row', 'Metal Worker').should('be.visible');
+    cy.contains('tr.reservation-row', 'Table Saw').should('be.visible');
+
+    // Removing the Woodshop chip leaves only Metal reservations.
+    cy.get('.area-chip').eq(1).find('button').click();
+    cy.get('.area-chip').should('have.length', 1).and('contain', 'Metal');
+    cy.contains('tr.reservation-row', 'Metal Worker').should('be.visible');
+    cy.get('tbody').should('not.contain', 'Table Saw');
+
+    cy.contains('button', 'Clear').click();
+    cy.get('.area-chip').should('have.length', 0);
+    cy.contains('tr.reservation-row', 'Table Saw').should('be.visible');
+  });
+
+  it('opens the reservation form as a modal instead of a tab', () => {
+    mountApp({ hash: 'calendar' });
+
+    cy.contains('button.nav-link', 'New reservation').click();
+    cy.location('hash').should('eq', '#calendar');
+    cy.get('.modal[role="dialog"]').should('be.visible');
+    cy.get('.modal-backdrop').should('exist');
+    cy.contains('.modal-title', 'New reservation').should('be.visible');
+    cy.get('.nav-tabs .nav-link.active').should('contain', 'Calendar');
+
+    // Escape closes the modal and reveals the calendar underneath.
+    cy.get('body').type('{esc}');
+    cy.get('.modal').should('not.exist');
+    cy.get('.calendar-grid').should('be.visible');
+
+    // The close button dismisses it too, without leaving the tab.
+    cy.contains('button.nav-link', 'New reservation').click();
+    cy.get('.modal .btn-close').click();
+    cy.get('.modal').should('not.exist');
+    cy.location('hash').should('eq', '#calendar');
   });
 
   it('filters tools, disables red-tagged tools, and shows hour budget', () => {
@@ -652,10 +792,10 @@ describe('reservations app', () => {
 
     more.click();
     more.should('have.attr', 'aria-expanded', 'true');
-    cy.get('#reservation-more').should('be.visible');
+    cy.get('#reservation-more').scrollIntoView().should('be.visible');
     cy.contains('Weekly limit').should('be.visible');
-    cy.contains('label', 'Title').should('be.visible');
-    cy.contains('label', 'Description').should('be.visible');
+    cy.contains('label', 'Title').scrollIntoView().should('be.visible');
+    cy.contains('label', 'Description').scrollIntoView().should('be.visible');
 
     more.click();
     cy.get('#reservation-more').should('not.exist');
@@ -684,14 +824,15 @@ describe('reservations app', () => {
     mountApp({ hash: 'list' });
 
     cy.contains('tbody tr', 'Table Saw').click();
-    cy.location('hash').should('eq', '#new');
-    cy.contains('h2', 'Edit reservation').should('be.visible');
-    cy.contains('button', 'Update reservation').should('be.visible');
-    cy.contains('button', 'Cancel').should('be.visible');
-    cy.contains('button', 'Delete reservation').should('be.visible');
+    cy.location('hash').should('eq', '#list');
+    cy.contains('.modal-title', 'Edit reservation').should('be.visible');
+    cy.contains('.modal button', 'Update reservation').scrollIntoView().should('be.visible');
+    cy.contains('.modal button', 'Cancel').scrollIntoView().should('be.visible');
+    cy.contains('.modal button', 'Delete reservation').scrollIntoView().should('be.visible');
     cy.contains('label', 'Table Saw').find('input[type="radio"]').should('be.checked');
 
-    cy.contains('button', 'Cancel').click();
+    cy.contains('.modal button', 'Cancel').click();
+    cy.get('.modal').should('not.exist');
     cy.location('hash').should('eq', '#list');
     cy.contains('h2', 'Reservations').should('be.visible');
 
@@ -702,13 +843,43 @@ describe('reservations app', () => {
       body: { reservation: reservationFixture({ referenceNumber: 'R1' }) }
     }).as('update');
 
-    cy.contains('button', 'Update reservation').click();
+    cy.contains('.modal button', 'Update reservation').click();
     cy.wait('@update').then((interception) => {
       expect(interception.request.body.resourceId).to.equal(1);
       expect(interception.request.body.startDateTime).to.contain('T11:00:00');
       expect(interception.request.body.endDateTime).to.contain('T13:00:00');
     });
     cy.contains('.toast', 'Reservation updated').should('be.visible');
+  });
+
+  it('edits the reservation for a specific tool by clicking its name in the list', () => {
+    mountApp({ hash: 'list' });
+
+    // No Edit button remains; the tool names in the Resource cell are the links.
+    cy.get('tbody button').contains('Edit').should('not.exist');
+    cy.contains('tr.reservation-row', 'Table Saw')
+      .find('button.tool-link')
+      .should('have.length', 2)
+      .and('contain', 'Table Saw')
+      .and('contain', 'Planer');
+
+    cy.contains('tr.reservation-row', 'Table Saw')
+      .find('button.tool-link')
+      .contains('Planer')
+      .click();
+    cy.contains('.modal-title', 'Edit reservation').should('be.visible');
+    cy.contains('label', 'Planer').find('input[type="radio"]').should('be.checked');
+
+    cy.get('#form-start').invoke('val', '11:00').trigger('input');
+    cy.get('#form-end').invoke('val', '13:00').trigger('input');
+    cy.intercept('PATCH', '**/api/reservations/R2', {
+      body: { reservation: reservationFixture({ referenceNumber: 'R2', resourceId: 2 }) }
+    }).as('updatePlaner');
+    cy.contains('.modal button', 'Update reservation').scrollIntoView().click();
+    cy.wait('@updatePlaner').then((interception) => {
+      expect(interception.request.body.resourceId).to.equal(2);
+      expect(interception.request.body.startDateTime).to.contain('T11:00:00');
+    });
   });
 
   it('deletes a reservation while editing after confirmation', () => {
@@ -718,8 +889,9 @@ describe('reservations app', () => {
     cy.intercept('DELETE', '**/api/reservations/R3', { body: { ok: true } }).as('delete');
     cy.window().then((win) => cy.stub(win, 'confirm').returns(true));
 
-    cy.contains('button', 'Delete reservation').click();
+    cy.contains('.modal button', 'Delete reservation').scrollIntoView().click();
     cy.wait('@delete');
+    cy.get('.modal').should('not.exist');
     cy.contains('.toast', 'Reservation cancelled').should('be.visible');
   });
 
@@ -729,8 +901,8 @@ describe('reservations app', () => {
     cy.location('hash').should('eq', '#calendar');
     cy.contains('button', 'Reservations').click();
     cy.location('hash').should('eq', '#list');
-    cy.contains('button', 'New reservation').click();
-    cy.location('hash').should('eq', '#new');
+    cy.contains('button', 'Resources').click();
+    cy.location('hash').should('eq', '#resources');
     cy.contains('button', 'Calendar').click();
     cy.location('hash').should('eq', '#calendar');
   });

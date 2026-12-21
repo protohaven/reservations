@@ -13,16 +13,20 @@
   let submitting = false;
   let editingRef = '';
   let toolFilter = '';
-  let editOrigin = 'calendar';
 
   let resources = [];
   let resourceSort = 'name';
   let areas = [];
   let reservations = [];
+  // Global area filter: empty means every area is shown.
+  let areaFilter = [];
+  let areaMenuOpen = false;
   let limitSummary = null;
   // Title, description and the limits/usage summary stay tucked away behind
   // the "More" chevron so the booking form stays compact.
   let showMore = false;
+  // The reservation form lives in a modal rather than its own tab.
+  let showFormModal = false;
 
   // The reservations list is an agenda that starts at `listAnchor` (today by
   // default) and runs forward, so past reservations are hidden unless the
@@ -257,6 +261,15 @@
     return rank === -1 ? RESOURCE_STATE_ORDER.length : rank;
   }
 
+  function sortResourcesByArea(items) {
+    const areaKey = (resource) => String(resource.area || '').trim() || '\uffff';
+    return [...items].sort((a, b) => {
+      const diff = areaKey(a).localeCompare(areaKey(b));
+      if (diff !== 0) return diff;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+  }
+
   function sortResourcesByState(items) {
     return [...items].sort((a, b) => {
       const diff = resourceStateRank(a) - resourceStateRank(b);
@@ -357,6 +370,43 @@
       .sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)));
   }
 
+  // On the calendar, bookings that start at the same time in the same area
+  // collapse into one event, whoever booked them and whenever they end.
+  function calendarClusterReservations(items) {
+    const groups = new Map();
+    for (const r of items) {
+      const area = reservationArea(r);
+      const key = `${r.startDate}|${area}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          area,
+          startDate: r.startDate,
+          endDate: r.endDate,
+          userId: r.userId,
+          user: r.user,
+          reservations: []
+        });
+      }
+      const group = groups.get(key);
+      if (String(r.endDate) > String(group.endDate)) group.endDate = r.endDate;
+      group.reservations.push(r);
+    }
+    return [...groups.values()]
+      .map((group) => ({
+        ...group,
+        title: clusterTitle(group.reservations),
+        resourceNames: [
+          ...new Set(group.reservations.map((r) => displayResourceName(r.resource)))
+        ]
+      }))
+      .sort(
+        (a, b) =>
+          String(a.startDate).localeCompare(String(b.startDate)) ||
+          String(a.area).localeCompare(String(b.area))
+      );
+  }
+
   function clusterDateKey(cluster) {
     return isoDate(new Date(cluster.startDate));
   }
@@ -405,14 +455,18 @@
         inMonth: d.getMonth() === month,
         today: key === isoDate(new Date()),
         reservations: byDay[key] || [],
-        clusters: clusterReservations(byDay[key] || [])
+        clusters: calendarClusterReservations(byDay[key] || [])
       });
     }
     return cells;
   }
 
   $: sortedResources =
-    resourceSort === 'state' ? sortResourcesByState(resources) : sortToolsByName(resources);
+    resourceSort === 'state'
+      ? sortResourcesByState(resources)
+      : resourceSort === 'area'
+        ? sortResourcesByArea(resources)
+        : sortToolsByName(resources);
   // Follow the form's date (default, edited reservation, typed input) so the
   // embedded picker always opens on the selected month.
   $: if (form.date && form.date !== pickerSyncedDate) {
@@ -425,8 +479,11 @@
   }
   $: pickerDays = buildCalendar(pickerYear, pickerMonth, []);
   $: todayKey = isoDate(new Date());
-  $: calendarCells = buildCalendar(viewYear, viewMonth, reservations);
-  $: clusteredReservations = clusterReservations(reservations);
+  $: visibleReservations = areaFilter.length
+    ? reservations.filter((r) => areaFilter.includes(reservationArea(r)))
+    : reservations;
+  $: calendarCells = buildCalendar(viewYear, viewMonth, visibleReservations);
+  $: clusteredReservations = clusterReservations(visibleReservations);
   $: listClusters = clusteredReservations.filter(
     (cluster) => clusterDateKey(cluster) >= listAnchor
   );
@@ -448,7 +505,7 @@
   );
   $: pendingBusinessHours = businessHoursBetween(form.date, form.start, form.end);
 
-  const TABS = ['calendar', 'list', 'new', 'admin'];
+  const TABS = ['calendar', 'list', 'resources'];
 
   function hashTab() {
     if (typeof window === 'undefined') return '';
@@ -474,7 +531,18 @@
 
   function syncTabFromHash() {
     const requested = hashTab();
-    const next = TABS.includes(requested) ? requested : 'calendar';
+    if (requested === 'new') {
+      // Legacy deep link: the form is a modal now, opened on top of the calendar.
+      const previous = tab;
+      tab = 'calendar';
+      window.history.replaceState(null, '', '#calendar');
+      if (me && previous === 'list') loadReservations();
+      openNewReservation();
+      return;
+    }
+    // The Resources tab used to live at #admin; keep old links working.
+    const normalized = requested === 'admin' ? 'resources' : requested;
+    const next = TABS.includes(normalized) ? normalized : 'calendar';
     if (next === tab && requested === next) return;
     const previous = tab;
     tab = next;
@@ -503,7 +571,6 @@
       const data = await api.get('/api/me');
       me = data.user;
       admin = data.admin;
-      if (tab === 'admin' && !admin) setTab('calendar');
       if (me) await loadData();
     } catch (e) {
       error = e.message;
@@ -609,8 +676,30 @@
   }
 
   function selectDate(key) {
-    form.date = key;
-    setTab('new');
+    openNewReservation(key);
+  }
+
+  function openNewReservation(dateKey) {
+    editingRef = '';
+    form = defaultForm();
+    if (dateKey) form.date = dateKey;
+    toolFilter = '';
+    showMore = false;
+    error = '';
+    message = '';
+    warning = '';
+    showFormModal = true;
+  }
+
+  function closeFormModal() {
+    showFormModal = false;
+    editingRef = '';
+    form = defaultForm();
+    toolFilter = '';
+    showMore = false;
+    error = '';
+    message = '';
+    warning = '';
   }
 
   function setListAnchor(key) {
@@ -628,7 +717,37 @@
     setListAnchor(isoDate(new Date()));
   }
 
+  function reservationArea(reservation) {
+    return String(reservation?.resource?.area || reservation?.resourceArea || '').trim();
+  }
+
+  function toggleAreaFilter(name, checked) {
+    if (!name) return;
+    if (checked) {
+      if (!areaFilter.includes(name)) areaFilter = [...areaFilter, name];
+    } else {
+      areaFilter = areaFilter.filter((area) => area !== name);
+    }
+  }
+
+  function clearAreaFilter() {
+    areaFilter = [];
+  }
+
+  function reservationBelongsToMe(reservation) {
+    const myId = String(me?.id || me?.sub || '');
+    const reservationId = String(reservation?.userId || reservation?.user?.id || '');
+    if (myId && reservationId) return myId === reservationId;
+    const myEmail = String(me?.email || '').toLowerCase();
+    const reservationEmail = String(
+      reservation?.user?.email || reservation?.userEmail || ''
+    ).toLowerCase();
+    return Boolean(myEmail) && myEmail === reservationEmail;
+  }
+
   function clusterBelongsToMe(cluster) {
+    const entries = cluster?.reservations || [];
+    if (entries.length) return entries.some((r) => reservationBelongsToMe(r));
     const myId = String(me?.id || me?.sub || '');
     const clusterId = String(cluster?.userId || cluster?.user?.id || '');
     if (myId && clusterId) return myId === clusterId;
@@ -739,6 +858,8 @@
       editingRef = '';
       form = defaultForm();
       toolFilter = '';
+      showMore = false;
+      showFormModal = false;
       await loadReservations();
     } catch (e) {
       error = e.message;
@@ -758,6 +879,7 @@
       if (editingRef === ref) {
         editingRef = '';
         form = defaultForm();
+        showFormModal = false;
       }
       await loadReservations();
     } catch (e) {
@@ -766,18 +888,11 @@
   }
 
   function cancelEdit() {
-    editingRef = '';
-    form = defaultForm();
-    toolFilter = '';
-    error = '';
-    message = '';
-    warning = '';
-    setTab(editOrigin || 'calendar');
+    closeFormModal();
   }
 
   function editReservation(reservation) {
     editingRef = reservation.referenceNumber;
-    editOrigin = tab;
     form = {
       area: '',
       resourceId: String(reservation.resourceId || ''),
@@ -792,8 +907,22 @@
     message = '';
     warning = '';
     toolFilter = '';
-    setTab('new');
-    window.scrollTo(0, 0);
+    showMore = false;
+    showFormModal = true;
+  }
+
+  function handleKeydown(event) {
+    if (event.key === 'Escape') {
+      if (areaMenuOpen) areaMenuOpen = false;
+      if (showFormModal) closeFormModal();
+    }
+  }
+
+  function handleWindowClick(event) {
+    if (!areaMenuOpen) return;
+    const target = event.target;
+    if (target && typeof target.closest === 'function' && target.closest('.area-filter')) return;
+    areaMenuOpen = false;
   }
 
   onMount(() => {
@@ -807,6 +936,7 @@
 <svelte:head>
   <title>{config?.appName || 'Protohaven Reservations'}</title>
 </svelte:head>
+<svelte:window on:keydown={handleKeydown} on:click={handleWindowClick} />
 
 <div class="toast-container position-fixed top-0 end-0 p-3" style="z-index: 1080;">
   {#if message}
@@ -876,13 +1006,57 @@
       <button class="btn btn-outline-secondary" on:click={logout}>Sign out</button>
     </header>
 
+    <div class="area-filter d-flex flex-wrap align-items-center gap-2 mb-3">
+      <div class="dropdown">
+        <button
+          type="button"
+          class="btn btn-sm btn-outline-secondary dropdown-toggle"
+          aria-expanded={areaMenuOpen}
+          aria-haspopup="true"
+          on:click={() => (areaMenuOpen = !areaMenuOpen)}
+        >
+          Filter by area
+        </button>
+        {#if areaMenuOpen}
+          <ul class="dropdown-menu show area-filter-menu">
+            {#each areas as a (a.name)}
+              <li>
+                <label class="dropdown-item d-flex align-items-center gap-2 mb-0">
+                  <input
+                    class="form-check-input"
+                    type="checkbox"
+                    value={a.name}
+                    checked={areaFilter.includes(a.name)}
+                    on:change={(e) => toggleAreaFilter(a.name, e.currentTarget.checked)}
+                  />
+                  <span>{a.name}</span>
+                </label>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+      {#each areaFilter as name (name)}
+        <span class="badge rounded-pill area-chip d-inline-flex align-items-center gap-1">
+          {name}
+          <button
+            type="button"
+            class="chip-remove"
+            aria-label={`Remove ${name} filter`}
+            on:click={() => toggleAreaFilter(name, false)}
+          >×</button>
+        </span>
+      {/each}
+      {#if areaFilter.length}
+        <button type="button" class="btn btn-link btn-sm p-0" on:click={clearAreaFilter}>Clear</button>
+      {/if}
+    </div>
+
     <ul class="nav nav-tabs mb-4">
       <li class="nav-item"><button class="nav-link" class:active={tab === 'calendar'} on:click={() => setTab('calendar')}>Calendar</button></li>
       <li class="nav-item"><button class="nav-link" class:active={tab === 'list'} on:click={() => setTab('list')}>Reservations</button></li>
-      <li class="nav-item"><button class="nav-link" class:active={tab === 'new'} on:click={() => setTab('new')}>New reservation</button></li>
-      {#if admin}
-        <li class="nav-item"><button class="nav-link" class:active={tab === 'admin'} on:click={() => setTab('admin')}>Resources</button></li>
-      {/if}
+      <li class="nav-item"><button class="nav-link" on:click={() => openNewReservation()}>New reservation</button></li>
+      <li class="nav-item"><button class="nav-link" class:active={tab === 'resources'} on:click={() => setTab('resources')}>Resources</button></li>
     </ul>
 
     {#if tab === 'calendar'}
@@ -928,45 +1102,43 @@
             <button class="btn btn-sm btn-outline-secondary" aria-label="Next day" on:click={() => shiftListAnchor(1)}>Next ›</button>
             <button class="btn btn-sm btn-outline-primary" on:click={jumpToToday}>Today</button>
           </div>
-          <button class="btn btn-primary" on:click={() => setTab('new')}>New Reservation</button>
+          <button class="btn btn-primary" on:click={() => openNewReservation()}>New Reservation</button>
         </div>
         {#if listDaySections.length === 0}
           <p class="text-muted">No reservations from {fmtDayHeading(listAnchor)} onward.</p>
         {:else}
           <div class="table-responsive">
-            <table class="table table-hover align-middle">
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Duration</th>
-                  <th>Resource</th>
-                  <th>Title</th>
-                  {#if admin}<th>User</th>{/if}
-                  <th></th>
-                </tr>
-              </thead>
+            <table class="table table-hover align-middle" aria-label="Reservations">
               <tbody>
                 {#each listDaySections as group (group.key)}
                   <tr class="date-row" class:today={group.key === todayKey} data-day={group.key}>
-                    <th colspan={admin ? 6 : 5}>
+                    <th colspan="5">
                       <span>{fmtDayHeading(group.key)}</span>
                       {#if group.key === todayKey}<span class="badge text-bg-primary ms-2">Today</span>{/if}
                     </th>
                   </tr>
                   {#if group.clusters.length === 0}
                     <tr class="empty-row">
-                      <td colspan={admin ? 6 : 5} class="text-muted">No reservations</td>
+                      <td colspan="5" class="text-muted">No reservations</td>
                     </tr>
                   {/if}
                   {#each group.clusters as cluster (cluster.key)}
                     <tr class="reservation-row" class:mine={clusterBelongsToMe(cluster)} class:other-user={!clusterBelongsToMe(cluster)} class:focused={clusterHasFocus(cluster)} data-reservation-ref={clusterFocusRef(cluster)} role="button" tabindex="0" on:click={() => editReservation(cluster.reservations[0])} on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}>
                       <td>{fmtTime(cluster.startDate)} – {fmtTime(cluster.endDate)}</td>
                       <td>{fmtDuration(cluster.startDate, cluster.endDate)}</td>
-                      <td>{cluster.resourceNames.join(', ')}</td>
+                      <td>
+                        {#each cluster.reservations as reservation, index (reservation.referenceNumber || index)}
+                          {#if index > 0}<span class="tool-sep">, </span>{/if}
+                          <button
+                            type="button"
+                            class="tool-link"
+                            title={`Edit reservation for ${displayResourceName(reservation.resource)}`}
+                            on:click|stopPropagation={() => editReservation(reservation)}
+                          >{displayResourceName(reservation.resource)}</button>
+                        {/each}
+                      </td>
                       <td>{cluster.title}</td>
-                      {#if admin}<td>{cluster.user?.email || cluster.userId}</td>{/if}
                       <td class="text-end">
-                        <button class="btn btn-sm btn-outline-secondary" on:click|stopPropagation={() => editReservation(cluster.reservations[0])}>Edit</button>
                         {#if cluster.reservations.length === 1}
                           <button class="btn btn-sm btn-outline-danger" on:click|stopPropagation={() => cancelReservation(cluster.reservations[0].referenceNumber)}>Cancel</button>
                         {/if}
@@ -979,10 +1151,18 @@
           </div>
         {/if}
       </section>
-    {:else if tab === 'new'}
-      <section class="card shadow-sm p-3 mx-auto" style="max-width: 640px;">
-        <h2 class="h4">{editingRef ? 'Edit reservation' : 'New reservation'}</h2>
-        <div class="vstack gap-3">
+    {/if}
+    {#if showFormModal}
+      <div class="modal-backdrop fade show" aria-hidden="true" on:click={closeFormModal}></div>
+      <div class="modal d-block" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="reservation-modal-title">
+        <div class="modal-dialog modal-dialog-scrollable modal-lg">
+          <div class="modal-content">
+            <div class="modal-header">
+              <h2 class="modal-title h4" id="reservation-modal-title">{editingRef ? 'Edit reservation' : 'New reservation'}</h2>
+              <button type="button" class="btn-close" aria-label="Close" on:click={closeFormModal}></button>
+            </div>
+            <div class="modal-body">
+              <div class="vstack gap-3">
           {#if editingRef}
             <div>
               <div class="form-label">Tool <span class="text-danger" aria-hidden="true">*</span></div>
@@ -1173,10 +1353,14 @@
               </button>
             {/if}
           </div>
-          <p class="form-text text-danger mb-0 required-note"><span aria-hidden="true">*</span> indicates required fields</p>
+              <p class="form-text text-danger mb-0 required-note"><span aria-hidden="true">*</span> indicates required fields</p>
+              </div>
+            </div>
+          </div>
         </div>
-      </section>
-    {:else if tab === 'admin' && admin}
+      </div>
+    {/if}
+    {#if tab === 'resources'}
       <section class="card shadow-sm p-3">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
           <h2 class="h4 mb-0">Resources</h2>
@@ -1184,6 +1368,7 @@
             <label class="form-label mb-0 small" for="resource-sort">Sort by</label>
             <select id="resource-sort" class="form-select form-select-sm resource-sort" bind:value={resourceSort}>
               <option value="name">Name (A–Z)</option>
+              <option value="area">Area</option>
               <option value="state">Tool state</option>
             </select>
             <span class="text-muted">{resources.length} resource(s)</span>
@@ -1227,6 +1412,39 @@
 
 <style>
   .resource-sort { width: 10rem; }
+  .tool-link {
+    border: 0;
+    background: none;
+    padding: 0;
+    color: #0b5c72;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .tool-link:hover,
+  .tool-link:focus-visible { color: #063a4a; }
+  .tool-sep { color: #6c757d; }
+  .area-filter-menu {
+    position: absolute;
+    z-index: 1040;
+    min-width: 12rem;
+    max-height: 18rem;
+    overflow-y: auto;
+  }
+  .area-chip {
+    background: #0b5c72;
+    color: #fff;
+    font-weight: 600;
+    padding: 0.3rem 0.6rem;
+  }
+  .chip-remove {
+    border: 0;
+    background: transparent;
+    color: #fff;
+    font-size: 1rem;
+    line-height: 1;
+    padding: 0 0.1rem;
+  }
+  .chip-remove:hover { color: #cfe9f2; }
   .required-note { font-size: 0.85rem; }
   .more-toggle {
     display: inline-flex;
