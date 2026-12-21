@@ -7,7 +7,15 @@ from backend.resource_cache import cache as resource_cache
 
 
 def _tool(
-    name, code, status, *, reservable=True, area="area-1", history=None, tutorial=None
+    name,
+    code,
+    status,
+    *,
+    reservable=True,
+    area="area-1",
+    history=None,
+    docs=None,
+    status_message=None,
 ):
     fields = {
         "Tool Name": name,
@@ -18,8 +26,10 @@ def _tool(
     }
     if history is not None:
         fields["History"] = history
-    if tutorial is not None:
-        fields["Tutorial"] = tutorial
+    if docs is not None:
+        fields["Docs"] = docs
+    if status_message is not None:
+        fields["Status Message"] = status_message
     return {"fields": fields}
 
 
@@ -93,20 +103,40 @@ def test_status_text_keeps_the_wording_after_the_colour():
     assert by_name["Band Saw"]["status"] == "yellow"
 
 
-def test_tutorial_url_is_read_from_the_tutorial_field():
+def test_status_message_is_read_from_the_status_message_field():
+    _sync(
+        [
+            _tool(
+                "Table Saw",
+                "TS1",
+                "Green",
+                status_message="Blade guard is off for adjustment",
+            ),
+            _tool("Planer", "PL1", "Green"),
+        ]
+    )
+
+    by_name = {r["name"]: r for r in resource_cache.list_resources()}
+    assert by_name["Table Saw"]["statusMessage"] == "Blade guard is off for adjustment"
+    assert by_name["Planer"]["statusMessage"] == ""
+    # The message is separate from the red/green/yellow colour state.
+    assert by_name["Table Saw"]["status"] == "green"
+
+
+def test_tutorial_url_is_read_from_the_docs_field():
     _sync(
         [
             _tool(
                 "Band Saw",
                 "BS1",
                 "Green - Working Normally",
-                tutorial="https://learn.example.org/band-saw",
+                docs="https://learn.example.org/band-saw",
             ),
             _tool(
                 "Planer",
                 "PL1",
                 "Green - Working Normally",
-                tutorial=[{"label": "Tutorial", "url": "https://learn.example.org/x"}],
+                docs=[{"label": "Docs", "url": "https://learn.example.org/x"}],
             ),
             _tool("Table Saw", "TS1", "Green - Working Normally"),
         ]
@@ -114,7 +144,7 @@ def test_tutorial_url_is_read_from_the_tutorial_field():
 
     by_name = {r["name"]: r for r in resource_cache.list_resources()}
     assert by_name["Band Saw"]["tutorialUrl"] == "https://learn.example.org/band-saw"
-    # The tutorial field is link-shaped in NocoDB too.
+    # The Docs field is link-shaped in NocoDB too.
     assert by_name["Planer"]["tutorialUrl"] == "https://learn.example.org/x"
     assert by_name["Table Saw"]["tutorialUrl"] == ""
 

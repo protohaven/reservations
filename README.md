@@ -95,7 +95,12 @@ Only tools marked reservable in the tools table (the
 `airtable/fields/tools/reservable` field, `Reservable` by default) are loaded
 into the resource cache. A tool that loses its reservable flag is removed from
 the cache on the next refresh, and each tool's status is mirrored as its
-red/green/yellow colour state. The admin Resources tab is read-only: it links
+red/green/yellow colour state. The booking form shows the tool's
+`Status Message` field (`airtable/fields/tools/status_message`) instead of the
+colour, falling back to the colour-state wording when it is blank. The tool
+tutorial link in the form comes from the tools table's `Docs` field
+(`airtable/fields/tools/tutorial`). The admin
+Resources tab is read-only: it links
 to `airtable/tools_url` (`AIRTABLE_TOOLS_URL`, derived from `airtable/base_id`
 and `airtable/tables/tools`, falling back to `https://airtable.com/`) for
 editing tools.

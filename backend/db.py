@@ -156,6 +156,7 @@ def _snapshot_resource(row: sqlite3.Row) -> dict[str, Any]:
         "statusId": 1,
         "status": "green",
         "statusText": "",
+        "statusMessage": "",
         "scheduleId": get_config("booked/schedule_id", 1),
         "typeId": str(get_config("booked/tool_type_id", 1)),
         "location": None,
@@ -359,61 +360,121 @@ def create_reservation(
     return get_reservation_by_id(reservation_id)  # type: ignore[return-value]
 
 
-def update_reservation(
-    reference_number: str,
-    resource: dict[str, Any],
+def update_reservation_group(
+    reference_numbers: list[str],
+    resources: list[dict[str, Any]],
     start: datetime,
     end: datetime,
     *,
     title: str,
     description: Optional[str] = None,
-) -> Optional[dict[str, Any]]:
-    """Update an existing reservation's resource and/or time."""
-    existing = get_reservation_by_ref(reference_number)
-    if not existing:
-        return None
+) -> list[dict[str, Any]]:
+    """Rewrite a group of reservations to ``resources`` at ``start``/``end``.
+
+    The group is every record of a single booking (same owner, same time).
+    Records whose resource is still selected are updated in place, records for
+    deselected resources are deleted and newly selected resources get fresh
+    reservations, all inside one transaction so a failure leaves the booking
+    untouched.
+    """
     if end <= start:
         raise ValueError("endDateTime must be after startDateTime")
-    resource_id = int(resource["resourceId"])
+    refs = [str(ref) for ref in reference_numbers if ref]
+    if not refs:
+        raise ValueError("Reservation not found")
+    placeholders = ",".join("?" for _ in refs)
+    ts = now_iso()
+    start_iso = to_utc(start).isoformat()
+    end_iso = to_utc(end).isoformat()
+    updated_refs: list[str] = []
     with db() as conn:
-        row = conn.execute(
-            "SELECT id FROM reservations WHERE reference_number = ?",
-            (reference_number,),
-        ).fetchone()
-        if not row:
-            return None
-        if _overlaps(
-            conn,
-            resource_id,
-            start,
-            end,
-            exclude_reservation_id=int(row["id"]),
-        ):
-            raise ValueError(
-                f"Resource {resource_id} already has a reservation in that time range"
+        rows = conn.execute(
+            f"SELECT * FROM reservations WHERE reference_number IN ({placeholders})",
+            refs,
+        ).fetchall()
+        if not rows:
+            return []
+        owner = rows[0]
+        by_resource = {int(row["resource_id"]): row for row in rows}
+        selected_ids = {int(resource["resourceId"]) for resource in resources}
+        for row in rows:
+            if int(row["resource_id"]) not in selected_ids:
+                conn.execute("DELETE FROM reservations WHERE id = ?", (row["id"],))
+        for resource in resources:
+            resource_id = int(resource["resourceId"])
+            existing = by_resource.get(resource_id)
+            if existing is not None:
+                if _overlaps(
+                    conn,
+                    resource_id,
+                    start,
+                    end,
+                    exclude_reservation_id=int(existing["id"]),
+                ):
+                    raise ValueError(
+                        f"Resource {resource_id} already has a reservation "
+                        "in that time range"
+                    )
+                conn.execute(
+                    "UPDATE reservations SET resource_name = ?, resource_area = ?, "
+                    "resource_tool_code = ?, resource_color = ?, "
+                    "resource_custom_attributes = ?, title = ?, description = ?, "
+                    "start_time = ?, end_time = ?, updated_at = ? WHERE id = ?",
+                    (
+                        str(resource.get("name") or ""),
+                        str(resource.get("area") or ""),
+                        str(resource.get("toolCode") or ""),
+                        resource.get("color"),
+                        json.dumps(resource.get("customAttributes") or []),
+                        title or "Reservation",
+                        description or "",
+                        start_iso,
+                        end_iso,
+                        ts,
+                        int(existing["id"]),
+                    ),
+                )
+                updated_refs.append(str(existing["reference_number"]))
+                continue
+            if _overlaps(conn, resource_id, start, end):
+                raise ValueError(
+                    f"Resource {resource_id} already has a reservation in that time range"
+                )
+            ref = _next_reference(conn)
+            conn.execute(
+                "INSERT INTO reservations(reference_number, user_id, user_email, "
+                "user_name, user_roles, resource_id, resource_name, resource_area, "
+                "resource_tool_code, resource_color, resource_custom_attributes, "
+                "title, description, start_time, end_time, created_at, updated_at, "
+                "reminder_sent, cancellation_notified, source) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?)",
+                (
+                    ref,
+                    owner["user_id"],
+                    owner["user_email"],
+                    owner["user_name"],
+                    owner["user_roles"],
+                    resource_id,
+                    str(resource.get("name") or ""),
+                    str(resource.get("area") or ""),
+                    str(resource.get("toolCode") or ""),
+                    resource.get("color"),
+                    json.dumps(resource.get("customAttributes") or []),
+                    title or "Reservation",
+                    description or "",
+                    start_iso,
+                    end_iso,
+                    ts,
+                    ts,
+                    owner["source"] if "source" in owner.keys() else "local",
+                ),
             )
-        conn.execute(
-            "UPDATE reservations SET resource_id = ?, resource_name = ?, "
-            "resource_area = ?, resource_tool_code = ?, resource_color = ?, "
-            "resource_custom_attributes = ?, title = ?, description = ?, "
-            "start_time = ?, end_time = ?, updated_at = ? "
-            "WHERE reference_number = ?",
-            (
-                resource_id,
-                str(resource.get("name") or ""),
-                str(resource.get("area") or ""),
-                str(resource.get("toolCode") or ""),
-                resource.get("color"),
-                json.dumps(resource.get("customAttributes") or []),
-                title or "Reservation",
-                description or "",
-                to_utc(start).isoformat(),
-                to_utc(end).isoformat(),
-                now_iso(),
-                reference_number,
-            ),
-        )
-    return get_reservation_by_ref(reference_number)
+            updated_refs.append(ref)
+    return [
+        row
+        for row in (get_reservation_by_ref(ref) for ref in updated_refs)
+        if row is not None
+    ]
 
 
 def upsert_booked_reservation(record: dict[str, Any]) -> dict[str, Any]:

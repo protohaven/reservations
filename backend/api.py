@@ -123,7 +123,9 @@ def edit_reservation(reference_number: str):
         return jsonify({"error": str(exc)}), 409
     except (ValueError, RuntimeError) as exc:
         return jsonify({"error": str(exc)}), 400
-    return jsonify({"reservation": updated})
+    # Editing a multi-tool booking returns every record it aggregates with;
+    # `reservation` stays for callers that only expect the primary record.
+    return jsonify({"reservation": updated[0], "reservations": updated})
 
 
 @bp.delete("/reservations/<reference_number>")

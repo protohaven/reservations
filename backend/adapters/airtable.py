@@ -249,10 +249,13 @@ def _sync_tools(
         get_config("airtable/fields/tools/clearance_code", "Clearance Code")
     )
     status_field = str(get_config("airtable/fields/tools/status", "Current Status"))
+    status_message_field = str(
+        get_config("airtable/fields/tools/status_message", "Status Message")
+    )
     reservable_field = str(get_config("airtable/fields/tools/reservable", "Reservable"))
     image_field = str(get_config("airtable/fields/tools/image", "Image"))
     history_field = str(get_config("airtable/fields/tools/history", "History"))
-    tutorial_field = str(get_config("airtable/fields/tools/tutorial", "Tutorial"))
+    tutorial_field = str(get_config("airtable/fields/tools/tutorial", "Docs"))
     booked_id_field = str(
         get_config("airtable/fields/tools/booked_resource_id", "BookedResourceId")
     )
@@ -282,6 +285,9 @@ def _sync_tools(
         raw_status = _field(record, status_field)
         status_name = _status_name(raw_status)
         status_text = _status_text(raw_status)
+        # The free-text "Status Message" is what the booking form shows;
+        # the colour state alone says little about why a tool is offline.
+        status_message = str(_field(record, status_message_field) or "").strip()
         status = 1 if status_name in ("green", "yellow") else 2
         clearance = _linked_name(_field(record, clearance_field), {}) or ""
         color = area_colors.get(area) or ""
@@ -319,6 +325,7 @@ def _sync_tools(
             "statusId": status,
             "status": status_name,
             "statusText": status_text,
+            "statusMessage": status_message,
             "color": color,
             "imageUrl": image_url,
             "historyUrl": history_url,

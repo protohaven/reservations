@@ -11,7 +11,9 @@
   let message = '';
   let warning = '';
   let submitting = false;
-  let editingRef = '';
+  // A booking can be several records (one per tool) from the same user at the
+  // same start/end time; editing any of them edits the whole group.
+  let editingRefs = [];
   let toolFilter = '';
 
   let resources = [];
@@ -31,6 +33,8 @@
   let showMore = false;
   // The reservation form lives in a modal rather than its own tab.
   let showFormModal = false;
+  // Enlarged tool photo shown over the form when a thumbnail is clicked.
+  let lightbox = null;
 
   // The reservations list is an agenda that starts at `listAnchor` (today by
   // default) and runs forward, so past reservations are hidden unless the
@@ -46,6 +50,8 @@
   let pickerYear = new Date().getFullYear();
   let pickerMonth = new Date().getMonth();
   let pickerSyncedDate = '';
+  // First day clicked in the multi-day picker, waiting for the second click.
+  let pickerRangeAnchor = '';
 
   let form = defaultForm();
   let devLogin = { email: '', name: '', roles: 'Admin' };
@@ -55,9 +61,10 @@
     d.setDate(d.getDate() + 1);
     return {
       area: '',
-      resourceId: '',
       resourceIds: [],
       date: isoDate(d),
+      endDate: isoDate(d),
+      multiDay: false,
       start: '10:00',
       end: '12:00',
       title: '',
@@ -118,6 +125,18 @@
     return remainder ? `${hours}h ${remainder}m` : `${hours}h`;
   }
 
+  // Multi-day reservations need the end date beside the end time; single-day
+  // ones stay as a plain time range.
+  function fmtEndStamp(startValue, endValue) {
+    if (!endValue) return '';
+    const time = fmtTime(endValue);
+    if (!startValue) return time;
+    const end = new Date(endValue);
+    if (isNaN(end)) return time;
+    if (isoDate(new Date(startValue)) === isoDate(end)) return time;
+    return `${end.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${time}`;
+  }
+
   function displayResourceName(resource) {
     const name = String(resource?.name || resource?.resourceId || '');
     const area = String(resource?.area || '');
@@ -146,17 +165,36 @@
     return `${hours.toFixed(1)}h`;
   }
 
-  function businessHoursBetween(date, start, end) {
+  // Business hours covered by a reservation, counting every day it spans.
+  function businessHoursBetween(date, start, end, endDate) {
     if (!date || !start || !end) return 0;
+    const lastDate = endDate || date;
+    if (lastDate < date) return 0;
     const businessHours = config?.businessHours || { start: 10, end: 22 };
-    const startMinutes = timeToHours(start) * 60;
-    const endMinutes = timeToHours(end) * 60;
-    if (endMinutes <= startMinutes) return 0;
     const openMinutes = Number(businessHours.start) * 60;
     const closeMinutes = Number(businessHours.end) * 60;
-    const overlapStart = Math.max(startMinutes, openMinutes);
-    const overlapEnd = Math.min(endMinutes, closeMinutes);
-    return Math.max(0, (overlapEnd - overlapStart) / 60);
+    let total = 0;
+    for (let key = date; key <= lastDate; key = shiftIsoDate(key, 1)) {
+      const dayStart = key === date ? timeToHours(start) * 60 : 0;
+      const dayEnd = key === lastDate ? timeToHours(end) * 60 : 24 * 60;
+      const overlapStart = Math.max(dayStart, openMinutes);
+      const overlapEnd = Math.min(dayEnd, closeMinutes);
+      if (overlapEnd > overlapStart) total += (overlapEnd - overlapStart) / 60;
+    }
+    return total;
+  }
+
+  // Live validation for the date/time fields. Empty string means valid.
+  function reservationRangeError(f) {
+    if (!f.date || !f.start || !f.end) return '';
+    const endDate = f.multiDay ? f.endDate || f.date : f.date;
+    if (f.multiDay && f.endDate && f.endDate < f.date) {
+      return 'End date must be on or after the start date';
+    }
+    if (endDate === f.date && f.end <= f.start) {
+      return 'End time must be after start time';
+    }
+    return '';
   }
 
   function statusName(resource) {
@@ -299,10 +337,56 @@
     pickerMonth = next.getMonth();
   }
 
+  // Ordered [start, end] of the interval shown in the date picker. Takes its
+  // inputs as arguments so Svelte tracks them in the reactive assignment.
+  function pickerRange(date, endDate, multiDay) {
+    const start = date || '';
+    if (!multiDay) return { start, end: start };
+    const end = endDate || start;
+    if (start && end < start) return { start: end, end: start };
+    if (!start) return { start: '', end };
+    return { start, end };
+  }
+
+  // Single-day: one click picks the date. Multi-day: the first click starts a
+  // new interval and the second click sets its last day.
   function pickDate(key) {
     if (!key) return;
-    pickerSyncedDate = key;
-    form.date = key;
+    if (!form.multiDay) {
+      pickerSyncedDate = key;
+      form.date = key;
+      form.endDate = key;
+      pickerRangeAnchor = '';
+      return;
+    }
+    if (!pickerRangeAnchor) {
+      pickerRangeAnchor = key;
+      pickerSyncedDate = key;
+      form.date = key;
+      form.endDate = key;
+      return;
+    }
+    const [start, end] =
+      key < pickerRangeAnchor ? [key, pickerRangeAnchor] : [pickerRangeAnchor, key];
+    pickerRangeAnchor = '';
+    pickerSyncedDate = start;
+    form.date = start;
+    form.endDate = end;
+  }
+
+  function toggleMultiDay(checked) {
+    form.multiDay = checked;
+    pickerRangeAnchor = '';
+    form.endDate = checked && form.endDate >= form.date ? form.endDate : form.date;
+  }
+
+  // Keep the end date from lagging behind the start date when it is edited.
+  function syncStartDate(value) {
+    if (value) form.date = value;
+    pickerRangeAnchor = '';
+    if (!form.multiDay || !form.endDate || form.endDate < form.date) {
+      form.endDate = form.date;
+    }
   }
 
   function monthStart() {
@@ -344,10 +428,15 @@
     return titles.join(', ');
   }
 
+  // Records with the same owner and start/end are one booking.
+  function reservationGroupKey(r) {
+    return `${r.userId}|${r.startDate}|${r.endDate}`;
+  }
+
   function clusterReservations(items) {
     const groups = new Map();
     for (const r of items) {
-      const key = `${r.userId}|${r.startDate}|${r.endDate}`;
+      const key = reservationGroupKey(r);
       if (!groups.has(key)) {
         groups.set(key, {
           key,
@@ -482,6 +571,8 @@
     }
   }
   $: pickerDays = buildCalendar(pickerYear, pickerMonth, []);
+  // Kept reactive so the highlighted interval follows the form's dates.
+  $: pickerInterval = pickerRange(form.date, form.endDate, form.multiDay);
   $: todayKey = isoDate(new Date());
   $: visibleReservations = areaFilter.length
     ? reservations.filter((r) => areaFilter.includes(reservationArea(r)))
@@ -518,14 +609,17 @@
   $: selectableResources = resources.filter((r) => !form.area || r.area === form.area);
   $: selectedResourceIds = (form.resourceIds || []).map(String);
   $: selectedResources = resources.filter((r) => selectedResourceIds.includes(String(r.resourceId)));
-  $: selectedEditResource = resources.find((r) => String(r.resourceId) === String(form.resourceId)) || null;
-  $: filteredCreateResources = sortToolsByStatus(
+  $: editing = editingRefs.length > 0;
+  $: filteredSelectableResources = sortToolsByStatus(
     selectableResources.filter((r) => matchesToolFilter(r, toolFilter))
   );
-  $: filteredEditResources = sortToolsByStatus(
-    resources.filter((r) => matchesToolFilter(r, toolFilter))
+  $: pendingBusinessHours = businessHoursBetween(
+    form.date,
+    form.start,
+    form.end,
+    form.multiDay ? form.endDate : form.date
   );
-  $: pendingBusinessHours = businessHoursBetween(form.date, form.start, form.end);
+  $: rangeError = reservationRangeError(form);
 
   const TABS = ['calendar', 'list', 'resources'];
 
@@ -699,9 +793,14 @@
   }
 
   function openNewReservation(dateKey) {
-    editingRef = '';
+    editingRefs = [];
+    lightbox = null;
     form = defaultForm();
-    if (dateKey) form.date = dateKey;
+    if (dateKey) {
+      form.date = dateKey;
+      form.endDate = dateKey;
+    }
+    pickerRangeAnchor = '';
     toolFilter = '';
     showMore = false;
     error = '';
@@ -712,8 +811,10 @@
 
   function closeFormModal() {
     showFormModal = false;
-    editingRef = '';
+    lightbox = null;
+    editingRefs = [];
     form = defaultForm();
+    pickerRangeAnchor = '';
     toolFilter = '';
     showMore = false;
     error = '';
@@ -743,9 +844,12 @@
     return /^https?:\/\//i.test(url) ? url : '';
   }
 
-  // Airtable also stores the wording behind a tool's colour state
-  // ("Working Normally") and a link to the tool's tutorial.
+  // The booking form shows the tool's "Status Message" from Airtable (e.g.
+  // "Needs a new blade") rather than echoing the red/green/yellow colour.
+  // The wording behind the colour state and the colour name are fallbacks.
   function statusText(resource) {
+    const message = String(resource?.statusMessage || '').trim();
+    if (message) return message;
     const text = String(resource?.statusText || '').trim();
     return text || statusName(resource);
   }
@@ -838,23 +942,20 @@
     error = '';
     message = '';
     warning = '';
-    if (!form.date || !form.start || !form.end) {
+    if (!form.date || !form.start || !form.end || (form.multiDay && !form.endDate)) {
       error = 'Date and times are required';
       return;
     }
-    const startDateTime = `${form.date}T${form.start}:00`;
-    const endDateTime = `${form.date}T${form.end}:00`;
-    if (endDateTime <= startDateTime) {
-      error = 'End time must be after start time';
+    const rangeProblem = reservationRangeError(form);
+    if (rangeProblem) {
+      error = rangeProblem;
       return;
     }
-    const isEditing = Boolean(editingRef);
-    if (isEditing) {
-      if (!form.resourceId) {
-        error = 'Select a tool';
-        return;
-      }
-    } else if (!form.area && (!form.resourceIds || form.resourceIds.length === 0)) {
+    const startDateTime = `${form.date}T${form.start}:00`;
+    const endDate = form.multiDay ? form.endDate : form.date;
+    const endDateTime = `${endDate}T${form.end}:00`;
+    const isEditing = editing;
+    if (!form.area && (!form.resourceIds || form.resourceIds.length === 0)) {
       error = 'Select an area or at least one tool';
       return;
     }
@@ -873,21 +974,23 @@
         startDateTime,
         endDateTime
       };
-      if (isEditing) {
-        payload.resourceId = Number(form.resourceId);
-      } else if (form.area) {
+      // The same area-or-tools payload works for both creating and editing;
+      // the backend re-tools every record aggregated with the edited one.
+      if (form.area) {
         payload.area = form.area;
       } else {
         payload.resourceIds = (form.resourceIds || []).map(Number);
       }
       const data = isEditing
-        ? await api.patch(`/api/reservations/${editingRef}`, payload)
+        ? await api.patch(`/api/reservations/${editingRefs[0]}`, payload)
         : await api.post('/api/reservations', payload);
       message = isEditing
         ? 'Reservation updated'
         : `Reservation created (${data.reservations.length} resource(s))`;
-      editingRef = '';
+      editingRefs = [];
+      lightbox = null;
       form = defaultForm();
+      pickerRangeAnchor = '';
       toolFilter = '';
       showMore = false;
       showFormModal = false;
@@ -899,40 +1002,64 @@
     }
   }
 
-  async function cancelReservation(ref) {
-    if (!window.confirm('Cancel this reservation?')) return;
+  async function cancelReservation() {
+    const refs = [...editingRefs];
+    if (!refs.length) return;
+    const prompt =
+      refs.length > 1
+        ? `Cancel this reservation for ${refs.length} tools?`
+        : 'Cancel this reservation?';
+    if (!window.confirm(prompt)) return;
     error = '';
     message = '';
     warning = '';
     try {
-      await api.delete(`/api/reservations/${ref}`);
-      message = 'Reservation cancelled';
-      if (editingRef === ref) {
-        editingRef = '';
-        form = defaultForm();
-        showFormModal = false;
+      for (const ref of refs) {
+        await api.delete(`/api/reservations/${ref}`);
       }
-      await loadReservations();
+      message = 'Reservation cancelled';
     } catch (e) {
       error = e.message;
     }
+    editingRefs = [];
+    lightbox = null;
+    form = defaultForm();
+    toolFilter = '';
+    showMore = false;
+    showFormModal = false;
+    await loadReservations();
   }
 
   function cancelEdit() {
     closeFormModal();
   }
 
+  // Every record from the same user with the same start/end time is part of the
+  // same booking, so the editor opens all of them together.
+  function reservationsForEdit(reservation) {
+    const key = reservationGroupKey(reservation);
+    const group = reservations.filter((r) => reservationGroupKey(r) === key);
+    return group.length ? group : [reservation];
+  }
+
   function editReservation(reservation) {
-    editingRef = reservation.referenceNumber;
+    lightbox = null;
+    const group = reservationsForEdit(reservation);
+    const primary = group[0] || reservation;
+    editingRefs = group.map((r) => r.referenceNumber).filter(Boolean);
+    const startDate = isoDate(new Date(primary.startDate));
+    const endDate = isoDate(new Date(primary.endDate));
+    pickerRangeAnchor = '';
     form = {
       area: '',
-      resourceId: String(reservation.resourceId || ''),
-      resourceIds: [],
-      date: isoDate(new Date(reservation.startDate)),
-      start: timeValue(reservation.startDate),
-      end: timeValue(reservation.endDate),
-      title: reservation.title || '',
-      description: reservation.description || ''
+      resourceIds: group.map((r) => String(r.resourceId || '')),
+      date: startDate,
+      endDate,
+      multiDay: endDate !== startDate,
+      start: timeValue(primary.startDate),
+      end: timeValue(primary.endDate),
+      title: primary.title || '',
+      description: primary.description || ''
     };
     error = '';
     message = '';
@@ -942,10 +1069,30 @@
     showFormModal = true;
   }
 
+  function openLightbox(resource) {
+    const url = String(resource?.imageUrl || '').trim();
+    if (!url) return;
+    lightbox = {
+      name: resource?.name || 'Tool',
+      url,
+      tutorialUrl: tutorialLink(resource),
+      historyUrl: historyLink(resource)
+    };
+  }
+
+  function closeLightbox() {
+    lightbox = null;
+  }
+
   function handleKeydown(event) {
     if (event.key === 'Escape') {
-      if (areaMenuOpen) areaMenuOpen = false;
-      if (showFormModal) closeFormModal();
+      if (lightbox) {
+        lightbox = null;
+      } else if (areaMenuOpen) {
+        areaMenuOpen = false;
+      } else if (showFormModal) {
+        closeFormModal();
+      }
     }
   }
 
@@ -1149,7 +1296,7 @@
           <p class="text-muted">No reservations from {fmtDayHeading(listAnchor)} onward.</p>
         {:else}
           <div class="table-responsive">
-            <table class="table table-hover align-middle" aria-label="Reservations">
+            <table class="table table-hover align-middle reservations-table" aria-label="Reservations">
               <tbody>
                 {#each listDaySections as group (group.key)}
                   <tr class="date-row" class:today={group.key === todayKey} data-day={group.key}>
@@ -1165,7 +1312,7 @@
                   {/if}
                   {#each group.clusters as cluster (cluster.key)}
                     <tr class="reservation-row" class:mine={clusterBelongsToMe(cluster)} class:other-user={!clusterBelongsToMe(cluster)} class:focused={clusterHasFocus(cluster)} data-reservation-ref={clusterFocusRef(cluster)} role="button" tabindex="0" on:click={() => editReservation(cluster.reservations[0])} on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}>
-                      <td>{fmtTime(cluster.startDate)} – {fmtTime(cluster.endDate)}</td>
+                      <td>{fmtTime(cluster.startDate)} – {fmtEndStamp(cluster.startDate, cluster.endDate)}</td>
                       <td>{fmtDuration(cluster.startDate, cluster.endDate)}</td>
                       <td>
                         {#each cluster.reservations as reservation, index (reservation.referenceNumber || index)}
@@ -1194,7 +1341,7 @@
         <div class="modal-dialog modal-dialog-scrollable modal-lg">
           <div class="modal-content">
             <div class="modal-header">
-              <h2 class="modal-title h4" id="reservation-modal-title">{editingRef ? 'Edit reservation' : 'New reservation'}</h2>
+              <h2 class="modal-title h4" id="reservation-modal-title">{editing ? 'Edit reservation' : 'New reservation'}</h2>
               <button type="button" class="btn-close" aria-label="Close" on:click={closeFormModal}></button>
             </div>
             <div class="modal-body">
@@ -1207,6 +1354,11 @@
                   <strong class="small">{pickerLabel()}</strong>
                   <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="Next month" on:click={() => shiftPickerMonth(1)}>›</button>
                 </div>
+                {#if form.multiDay}
+                  <p class="form-text mb-2 picker-hint">
+                    {pickerRangeAnchor ? 'Now pick the last day' : 'Pick the first day, then the last day'}
+                  </p>
+                {/if}
                 <div class="picker-grid">
                   {#each ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as d}
                     <div class="day-name">{d}</div>
@@ -1219,9 +1371,10 @@
                       class="picker-day"
                       class:outside={!cell.inMonth}
                       class:today={cell.today}
-                      class:selected={cell.key === form.date}
+                      class:selected={cell.key === pickerInterval.start || cell.key === pickerInterval.end}
+                      class:in-range={Boolean(pickerInterval.start) && cell.key > pickerInterval.start && cell.key < pickerInterval.end}
                       aria-label={cell.key}
-                      aria-pressed={cell.key === form.date}
+                      aria-pressed={cell.key === pickerInterval.start || cell.key === pickerInterval.end}
                       on:click={() => pickDate(cell.key)}
                     >{cell.date.getDate()}</button>
                   {/each}
@@ -1231,152 +1384,154 @@
             <div class="col-12 col-lg-7">
               <div class="vstack gap-3">
                 <div>
-                  <label class="form-label" for="form-date">Date <span class="text-danger" aria-hidden="true">*</span></label>
-                  <input id="form-date" class="form-control" type="date" bind:value={form.date} />
+                  <label class="form-label" for="form-date">{form.multiDay ? 'Start date' : 'Date'} <span class="text-danger" aria-hidden="true">*</span></label>
+                  <input id="form-date" class="form-control" type="date" bind:value={form.date} on:change={(e) => syncStartDate(e.currentTarget.value)} />
                 </div>
+                <div class="form-check">
+                  <input
+                    id="form-multiday"
+                    class="form-check-input"
+                    type="checkbox"
+                    checked={form.multiDay}
+                    on:change={(e) => toggleMultiDay(e.currentTarget.checked)}
+                  />
+                  <label class="form-check-label" for="form-multiday">Multi-day reservation</label>
+                </div>
+                {#if form.multiDay}
+                  <div>
+                    <label class="form-label" for="form-end-date">End date <span class="text-danger" aria-hidden="true">*</span></label>
+                    <input
+                      id="form-end-date"
+                      class="form-control"
+                      class:is-invalid={rangeError}
+                      type="date"
+                      bind:value={form.endDate}
+                      on:change={() => (pickerRangeAnchor = '')}
+                    />
+                  </div>
+                {/if}
                 <div class="row g-3">
                   <div class="col">
                     <label class="form-label" for="form-start">Start <span class="text-danger" aria-hidden="true">*</span></label>
-                    <input id="form-start" class="form-control" type="time" bind:value={form.start} />
+                    <input id="form-start" class="form-control" class:is-invalid={rangeError} type="time" bind:value={form.start} />
                   </div>
                   <div class="col">
                     <label class="form-label" for="form-end">End <span class="text-danger" aria-hidden="true">*</span></label>
-                    <input id="form-end" class="form-control" type="time" bind:value={form.end} />
+                    <input id="form-end" class="form-control" class:is-invalid={rangeError} type="time" bind:value={form.end} />
                   </div>
                 </div>
+                {#if rangeError}
+                  <div class="text-danger small range-error" role="alert">{rangeError}</div>
+                {/if}
               </div>
             </div>
           </div>
-          {#if editingRef}
-            <div>
-              <div class="form-label">Tool <span class="text-danger" aria-hidden="true">*</span></div>
-              <div class="border rounded p-2">
-                <input class="form-control form-control-sm mb-2" type="text" placeholder="Filter tools..." bind:value={toolFilter} on:keyup={(e) => toolFilter = e.currentTarget.value} />
-                <div style="max-height: 240px; overflow-y: auto;">
-                  {#each filteredEditResources as r}
-                    {@const statusId = Number(r.statusId)}
-                    {@const historyUrl = historyLink(r)}
-                    <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1} class:red-tagged={statusId !== 1}>
-                      <input class="form-check-input" type="radio" name="editResource" value={String(r.resourceId)} bind:group={form.resourceId} disabled={statusId !== 1} />
-                      <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
-                      <span class="flex-grow-1">{r.name}</span>
-                      {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && historyUrl}
-                        <a href={historyUrl} target="_blank" rel="noreferrer" class="small">maint. history</a>
+          <div>
+            <label class="form-label" for="form-area">Area <span class="text-danger" aria-hidden="true">*</span></label>
+            <select id="form-area" class="form-select" bind:value={form.area} on:change={() => { form.resourceIds = []; toolFilter = ''; }}>
+              <option value="">Select area...</option>
+              {#each areas as a}
+                <option value={a.name}>{a.name}</option>
+              {/each}
+            </select>
+            {#if selectedArea}
+              <p class="text-muted mt-2 mb-1">
+                This will {editing ? 'update the reservation to' : 'create reservations for'} {selectedAreaResources.length} reservable tool(s)
+              </p>
+              <ul class="selected-tools list-unstyled mb-0">
+                {#each selectedAreaResources as r (r.resourceId)}
+                  {@const tutorialUrl = tutorialLink(r)}
+                  <li class="selected-tool">
+                    <span class="selected-tool-name">
+                      {#if r.imageUrl}
+                        <button
+                          type="button"
+                          class="selected-tool-thumb"
+                          title={`View ${r.name} photo`}
+                          aria-label={`View ${r.name} photo`}
+                          on:click|stopPropagation={() => openLightbox(r)}
+                        >
+                          <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                        </button>
                       {/if}
-                    </label>
-                  {/each}
-                </div>
-              </div>
-              {#if selectedEditResource}
-                {@const tutorialUrl = tutorialLink(selectedEditResource)}
-                {#key selectedEditResource.resourceId}
-                  <ul class="selected-tools list-unstyled mt-2 mb-0">
-                    <li class="selected-tool">
-                      <span class="selected-tool-name">
-                        {#if selectedEditResource.imageUrl}
-                          <img class="selected-tool-image" src={selectedEditResource.imageUrl} alt={selectedEditResource.name} />
-                        {/if}
-                        <span>
-                          <strong>{selectedEditResource.name}</strong>
-                          {#if selectedEditResource.area}<div class="text-muted small">{selectedEditResource.area}</div>{/if}
-                        </span>
+                      <span>
+                        <strong>{r.name}</strong>
+                        {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
                       </span>
-                      <span class="selected-tool-status">{statusText(selectedEditResource)}</span>
-                      <span class="selected-tool-action">
-                        {#if tutorialUrl}
-                          <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${selectedEditResource.name} tutorial`} aria-label={`${selectedEditResource.name} tutorial`}>
-                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
-                          </a>
-                        {/if}
-                      </span>
-                    </li>
-                  </ul>
-                {/key}
-              {/if}
-            </div>
-          {:else}
-            <div>
-              <label class="form-label" for="form-area">Area <span class="text-danger" aria-hidden="true">*</span></label>
-              <select id="form-area" class="form-select" bind:value={form.area} on:change={() => { form.resourceIds = []; toolFilter = ''; }}>
-                <option value="">Select area...</option>
-                {#each areas as a}
-                  <option value={a.name}>{a.name}</option>
+                    </span>
+                    <span class="selected-tool-status">{statusText(r)}</span>
+                    <span class="selected-tool-action">
+                      {#if tutorialUrl}
+                        <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
+                          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
+                        </a>
+                      {/if}
+                    </span>
+                  </li>
                 {/each}
-              </select>
-              {#if selectedArea}
-                <p class="text-muted mt-2 mb-1">This will create reservations for {selectedAreaResources.length} reservable tool(s)</p>
-                <ul class="selected-tools list-unstyled mb-0">
-                  {#each selectedAreaResources as r (r.resourceId)}
-                    {@const tutorialUrl = tutorialLink(r)}
-                    <li class="selected-tool">
-                      <span class="selected-tool-name">
-                        {#if r.imageUrl}
-                          <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
-                        {/if}
-                        <span>{r.name}</span>
-                      </span>
-                      <span class="selected-tool-status">{statusText(r)}</span>
-                      <span class="selected-tool-action">
-                        {#if tutorialUrl}
-                          <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
-                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
-                          </a>
-                        {/if}
-                      </span>
-                    </li>
-                  {/each}
-                </ul>
-              {/if}
-            </div>
-            <div class="text-center">
-              <span class="badge rounded-pill text-bg-light border">or</span>
-            </div>
-            <div>
-              <label class="form-label" for="form-tool">Tools <span class="text-danger" aria-hidden="true">*</span></label>
-              <div class="border rounded p-2" on:change={() => form.area = ''}>
-                <input class="form-control form-control-sm mb-2" type="text" placeholder="Filter tools..." bind:value={toolFilter} on:keyup={(e) => toolFilter = e.currentTarget.value} />
-                <div style="max-height: 240px; overflow-y: auto;">
-                  {#each filteredCreateResources as r}
-                    {@const statusId = Number(r.statusId)}
-                    {@const historyUrl = historyLink(r)}
-                    <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1} class:red-tagged={statusId !== 1}>
-                      <input class="form-check-input" type="checkbox" value={String(r.resourceId)} bind:group={form.resourceIds} disabled={statusId !== 1} />
-                      <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
-                      <span class="flex-grow-1">{r.name}</span>
-                      {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && historyUrl}
-                        <a href={historyUrl} target="_blank" rel="noreferrer" class="small">maint. history</a>
-                      {/if}
-                    </label>
-                  {/each}
-                </div>
+              </ul>
+            {/if}
+          </div>
+          <div class="text-center">
+            <span class="badge rounded-pill text-bg-light border">or</span>
+          </div>
+          <div>
+            <label class="form-label" for="form-tool">Tools <span class="text-danger" aria-hidden="true">*</span></label>
+            <div class="border rounded p-2" on:change={() => form.area = ''}>
+              <input class="form-control form-control-sm mb-2" type="text" placeholder="Filter tools..." bind:value={toolFilter} on:keyup={(e) => toolFilter = e.currentTarget.value} />
+              <div style="max-height: 240px; overflow-y: auto;">
+                {#each filteredSelectableResources as r}
+                  {@const statusId = Number(r.statusId)}
+                  {@const historyUrl = historyLink(r)}
+                  {@const isSelected = selectedResourceIds.includes(String(r.resourceId))}
+                  <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1} class:red-tagged={statusId !== 1}>
+                    <input class="form-check-input" type="checkbox" value={String(r.resourceId)} bind:group={form.resourceIds} disabled={statusId !== 1 && !isSelected} />
+                    <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
+                    <span class="flex-grow-1">{r.name}</span>
+                    {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && historyUrl}
+                      <a href={historyUrl} target="_blank" rel="noreferrer" class="small">maint. history</a>
+                    {/if}
+                  </label>
+                {/each}
               </div>
-              <div class="form-text">Select one or more green/yellow tools. Red-tagged tools are not reservable.</div>
-              {#if selectedResources.length}
-                <p class="text-muted mt-2 mb-1">{selectedResources.length} tool(s) selected</p>
-                <ul class="selected-tools list-unstyled mb-0">
-                  {#each selectedResources as r (r.resourceId)}
-                    {@const tutorialUrl = tutorialLink(r)}
-                    <li class="selected-tool">
-                      <span class="selected-tool-name">
-                        {#if r.imageUrl}
-                          <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
-                        {/if}
-                        <span>{r.name}</span>
-                      </span>
-                      <span class="selected-tool-status">{statusText(r)}</span>
-                      <span class="selected-tool-action">
-                        {#if tutorialUrl}
-                          <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
-                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
-                          </a>
-                        {/if}
-                      </span>
-                    </li>
-                  {/each}
-                </ul>
-              {/if}
             </div>
-          {/if}
+            <div class="form-text">Select one or more green/yellow tools. Red-tagged tools are not reservable.</div>
+            {#if selectedResources.length}
+              <p class="text-muted mt-2 mb-1">{selectedResources.length} tool(s) selected</p>
+              <ul class="selected-tools list-unstyled mb-0">
+                {#each selectedResources as r (r.resourceId)}
+                  {@const tutorialUrl = tutorialLink(r)}
+                  <li class="selected-tool">
+                    <span class="selected-tool-name">
+                      {#if r.imageUrl}
+                        <button
+                          type="button"
+                          class="selected-tool-thumb"
+                          title={`View ${r.name} photo`}
+                          aria-label={`View ${r.name} photo`}
+                          on:click|stopPropagation={() => openLightbox(r)}
+                        >
+                          <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                        </button>
+                      {/if}
+                      <span>
+                        <strong>{r.name}</strong>
+                        {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
+                      </span>
+                    </span>
+                    <span class="selected-tool-status">{statusText(r)}</span>
+                    <span class="selected-tool-action">
+                      {#if tutorialUrl}
+                        <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
+                          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
+                        </a>
+                      {/if}
+                    </span>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
           <div class="d-flex align-items-center">
             <button
               type="button"
@@ -1428,18 +1583,53 @@
             <div class="modal-footer d-flex flex-wrap align-items-center justify-content-start gap-2">
               <div class="d-flex flex-wrap gap-2">
                 <button class="btn btn-primary" disabled={submitting} on:click={submitReservation}>
-                  {submitting ? 'Saving...' : editingRef ? 'Update reservation' : 'Create reservation'}
+                  {submitting ? 'Saving...' : editing ? 'Update reservation' : 'Create reservation'}
                 </button>
-                {#if editingRef}
+                {#if editing}
                   <button class="btn btn-outline-secondary" disabled={submitting} on:click={cancelEdit}>
                     Cancel
                   </button>
-                  <button class="btn btn-outline-danger" disabled={submitting} on:click={() => cancelReservation(editingRef)}>
+                  <button class="btn btn-outline-danger" disabled={submitting} on:click={cancelReservation}>
                     Delete reservation
                   </button>
                 {/if}
               </div>
               <p class="form-text text-danger mb-0 required-note"><span aria-hidden="true">*</span> indicates required fields</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    {/if}
+    {#if lightbox}
+      <div
+        class="photo-lightbox"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${lightbox.name} photo`}
+        on:click={closeLightbox}
+      >
+        <div class="photo-lightbox-panel" on:click|stopPropagation>
+          <img class="photo-lightbox-image" src={lightbox.url} alt={lightbox.name} />
+          <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mt-2">
+            <strong class="photo-lightbox-name">{lightbox.name}</strong>
+            <div class="d-flex flex-wrap align-items-center gap-3">
+              {#if lightbox.tutorialUrl}
+                <a
+                  class="photo-lightbox-link tutorial-link"
+                  href={lightbox.tutorialUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >Tutorial ↗</a>
+              {/if}
+              {#if lightbox.historyUrl}
+                <a
+                  class="photo-lightbox-link history-link"
+                  href={lightbox.historyUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >Maintenance history ↗</a>
+              {/if}
+              <button type="button" class="btn btn-sm btn-light" on:click={closeLightbox}>Close</button>
             </div>
           </div>
         </div>
@@ -1555,6 +1745,19 @@
     padding: 0.5rem;
   }
   .selected-tool-name { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
+  .selected-tool-thumb {
+    border: 0;
+    padding: 0;
+    background: none;
+    line-height: 0;
+    border-radius: 0.25rem;
+    cursor: zoom-in;
+    flex: none;
+  }
+  .selected-tool-thumb:focus-visible {
+    outline: 2px solid #0b5c72;
+    outline-offset: 2px;
+  }
   .selected-tool-image {
     width: 48px;
     height: 48px;
@@ -1562,6 +1765,30 @@
     border-radius: 0.25rem;
     flex: none;
   }
+  .photo-lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 1090;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    background: rgba(0, 0, 0, 0.75);
+  }
+  .photo-lightbox-panel { max-width: min(720px, 100%); }
+  .photo-lightbox-image {
+    display: block;
+    max-width: 100%;
+    max-height: 75vh;
+    margin: 0 auto;
+    object-fit: contain;
+    background: #fff;
+    border-radius: 0.375rem;
+  }
+  .photo-lightbox-name { color: #fff; }
+  .photo-lightbox-link { color: #cfe9f2; font-weight: 600; }
+  .photo-lightbox-link:hover,
+  .photo-lightbox-link:focus-visible { color: #fff; }
   .selected-tool-status { text-align: center; color: #6c757d; font-size: 0.85rem; }
   .selected-tool-action { justify-self: end; }
   .tutorial-link { display: inline-flex; color: #0b5c72; }
@@ -1618,6 +1845,12 @@
     color: #fff;
   }
   .picker-day.selected.outside { color: #fff; }
+  .picker-day.in-range {
+    background: #cfe9f2;
+    color: #063a4a;
+  }
+  .picker-day.in-range.outside { color: #063a4a; }
+  .picker-hint { font-size: 0.75rem; }
   .reservation-row { cursor: pointer; }
   .reservation-row.mine > td { background-color: #eef8fc; }
   .reservation-row.mine > td:first-child {
@@ -1744,6 +1977,40 @@
     .selected-tool {
       grid-template-columns: minmax(0, 1fr) auto;
       row-gap: 0.35rem;
+    }
+    /* Reservations list: stack every field of a booking on its own row
+       instead of squishing four columns across the screen, and rule one
+       booking off from the next. */
+    .table.reservations-table,
+    .reservations-table tbody,
+    .reservations-table tr,
+    .reservations-table th,
+    .reservations-table td {
+      display: block;
+      width: 100%;
+    }
+    .reservations-table td {
+      border: 0;
+      padding: 0.15rem 0.5rem;
+      white-space: normal;
+    }
+    .reservations-table tr.reservation-row {
+      padding: 0.45rem 0;
+      border-bottom: 1px solid #ced4da;
+    }
+    .reservations-table tr.reservation-row > td:first-child {
+      box-shadow: none;
+      font-weight: 600;
+    }
+    .reservations-table tr.reservation-row.mine {
+      box-shadow: inset 3px 0 0 var(--bs-primary, #68c8e1);
+    }
+    .reservations-table tr.reservation-row:last-child {
+      border-bottom: 0;
+    }
+    .reservations-table .date-row th {
+      padding: 0.4rem 0.5rem;
+      margin-top: 0.5rem;
     }
     .selected-tool-status { grid-column: 1 / -1; grid-row: 2; text-align: left; }
     .resource-sort { width: 100%; }
