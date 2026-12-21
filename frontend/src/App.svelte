@@ -11,7 +11,9 @@
   let message = '';
   let warning = '';
   let submitting = false;
-  let editingRef = '';
+  // A booking can be several records (one per tool) from the same user at the
+  // same start/end time; editing any of them edits the whole group.
+  let editingRefs = [];
   let toolFilter = '';
 
   let resources = [];
@@ -55,7 +57,6 @@
     d.setDate(d.getDate() + 1);
     return {
       area: '',
-      resourceId: '',
       resourceIds: [],
       date: isoDate(d),
       start: '10:00',
@@ -344,10 +345,15 @@
     return titles.join(', ');
   }
 
+  // Records with the same owner and start/end are one booking.
+  function reservationGroupKey(r) {
+    return `${r.userId}|${r.startDate}|${r.endDate}`;
+  }
+
   function clusterReservations(items) {
     const groups = new Map();
     for (const r of items) {
-      const key = `${r.userId}|${r.startDate}|${r.endDate}`;
+      const key = reservationGroupKey(r);
       if (!groups.has(key)) {
         groups.set(key, {
           key,
@@ -518,12 +524,9 @@
   $: selectableResources = resources.filter((r) => !form.area || r.area === form.area);
   $: selectedResourceIds = (form.resourceIds || []).map(String);
   $: selectedResources = resources.filter((r) => selectedResourceIds.includes(String(r.resourceId)));
-  $: selectedEditResource = resources.find((r) => String(r.resourceId) === String(form.resourceId)) || null;
-  $: filteredCreateResources = sortToolsByStatus(
+  $: editing = editingRefs.length > 0;
+  $: filteredSelectableResources = sortToolsByStatus(
     selectableResources.filter((r) => matchesToolFilter(r, toolFilter))
-  );
-  $: filteredEditResources = sortToolsByStatus(
-    resources.filter((r) => matchesToolFilter(r, toolFilter))
   );
   $: pendingBusinessHours = businessHoursBetween(form.date, form.start, form.end);
 
@@ -699,7 +702,7 @@
   }
 
   function openNewReservation(dateKey) {
-    editingRef = '';
+    editingRefs = [];
     form = defaultForm();
     if (dateKey) form.date = dateKey;
     toolFilter = '';
@@ -712,7 +715,7 @@
 
   function closeFormModal() {
     showFormModal = false;
-    editingRef = '';
+    editingRefs = [];
     form = defaultForm();
     toolFilter = '';
     showMore = false;
@@ -848,13 +851,8 @@
       error = 'End time must be after start time';
       return;
     }
-    const isEditing = Boolean(editingRef);
-    if (isEditing) {
-      if (!form.resourceId) {
-        error = 'Select a tool';
-        return;
-      }
-    } else if (!form.area && (!form.resourceIds || form.resourceIds.length === 0)) {
+    const isEditing = editing;
+    if (!form.area && (!form.resourceIds || form.resourceIds.length === 0)) {
       error = 'Select an area or at least one tool';
       return;
     }
@@ -873,20 +871,20 @@
         startDateTime,
         endDateTime
       };
-      if (isEditing) {
-        payload.resourceId = Number(form.resourceId);
-      } else if (form.area) {
+      // The same area-or-tools payload works for both creating and editing;
+      // the backend re-tools every record aggregated with the edited one.
+      if (form.area) {
         payload.area = form.area;
       } else {
         payload.resourceIds = (form.resourceIds || []).map(Number);
       }
       const data = isEditing
-        ? await api.patch(`/api/reservations/${editingRef}`, payload)
+        ? await api.patch(`/api/reservations/${editingRefs[0]}`, payload)
         : await api.post('/api/reservations', payload);
       message = isEditing
         ? 'Reservation updated'
         : `Reservation created (${data.reservations.length} resource(s))`;
-      editingRef = '';
+      editingRefs = [];
       form = defaultForm();
       toolFilter = '';
       showMore = false;
@@ -899,40 +897,57 @@
     }
   }
 
-  async function cancelReservation(ref) {
-    if (!window.confirm('Cancel this reservation?')) return;
+  async function cancelReservation() {
+    const refs = [...editingRefs];
+    if (!refs.length) return;
+    const prompt =
+      refs.length > 1
+        ? `Cancel this reservation for ${refs.length} tools?`
+        : 'Cancel this reservation?';
+    if (!window.confirm(prompt)) return;
     error = '';
     message = '';
     warning = '';
     try {
-      await api.delete(`/api/reservations/${ref}`);
-      message = 'Reservation cancelled';
-      if (editingRef === ref) {
-        editingRef = '';
-        form = defaultForm();
-        showFormModal = false;
+      for (const ref of refs) {
+        await api.delete(`/api/reservations/${ref}`);
       }
-      await loadReservations();
+      message = 'Reservation cancelled';
     } catch (e) {
       error = e.message;
     }
+    editingRefs = [];
+    form = defaultForm();
+    toolFilter = '';
+    showMore = false;
+    showFormModal = false;
+    await loadReservations();
   }
 
   function cancelEdit() {
     closeFormModal();
   }
 
+  // Every record from the same user with the same start/end time is part of the
+  // same booking, so the editor opens all of them together.
+  function reservationsForEdit(reservation) {
+    const key = reservationGroupKey(reservation);
+    const group = reservations.filter((r) => reservationGroupKey(r) === key);
+    return group.length ? group : [reservation];
+  }
+
   function editReservation(reservation) {
-    editingRef = reservation.referenceNumber;
+    const group = reservationsForEdit(reservation);
+    const primary = group[0] || reservation;
+    editingRefs = group.map((r) => r.referenceNumber).filter(Boolean);
     form = {
       area: '',
-      resourceId: String(reservation.resourceId || ''),
-      resourceIds: [],
-      date: isoDate(new Date(reservation.startDate)),
-      start: timeValue(reservation.startDate),
-      end: timeValue(reservation.endDate),
-      title: reservation.title || '',
-      description: reservation.description || ''
+      resourceIds: group.map((r) => String(r.resourceId || '')),
+      date: isoDate(new Date(primary.startDate)),
+      start: timeValue(primary.startDate),
+      end: timeValue(primary.endDate),
+      title: primary.title || '',
+      description: primary.description || ''
     };
     error = '';
     message = '';
@@ -1194,7 +1209,7 @@
         <div class="modal-dialog modal-dialog-scrollable modal-lg">
           <div class="modal-content">
             <div class="modal-header">
-              <h2 class="modal-title h4" id="reservation-modal-title">{editingRef ? 'Edit reservation' : 'New reservation'}</h2>
+              <h2 class="modal-title h4" id="reservation-modal-title">{editing ? 'Edit reservation' : 'New reservation'}</h2>
               <button type="button" class="btn-close" aria-label="Close" on:click={closeFormModal}></button>
             </div>
             <div class="modal-body">
@@ -1247,136 +1262,96 @@
               </div>
             </div>
           </div>
-          {#if editingRef}
-            <div>
-              <div class="form-label">Tool <span class="text-danger" aria-hidden="true">*</span></div>
-              <div class="border rounded p-2">
-                <input class="form-control form-control-sm mb-2" type="text" placeholder="Filter tools..." bind:value={toolFilter} on:keyup={(e) => toolFilter = e.currentTarget.value} />
-                <div style="max-height: 240px; overflow-y: auto;">
-                  {#each filteredEditResources as r}
-                    {@const statusId = Number(r.statusId)}
-                    {@const historyUrl = historyLink(r)}
-                    <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1} class:red-tagged={statusId !== 1}>
-                      <input class="form-check-input" type="radio" name="editResource" value={String(r.resourceId)} bind:group={form.resourceId} disabled={statusId !== 1} />
-                      <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
-                      <span class="flex-grow-1">{r.name}</span>
-                      {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && historyUrl}
-                        <a href={historyUrl} target="_blank" rel="noreferrer" class="small">maint. history</a>
+          <div>
+            <label class="form-label" for="form-area">Area <span class="text-danger" aria-hidden="true">*</span></label>
+            <select id="form-area" class="form-select" bind:value={form.area} on:change={() => { form.resourceIds = []; toolFilter = ''; }}>
+              <option value="">Select area...</option>
+              {#each areas as a}
+                <option value={a.name}>{a.name}</option>
+              {/each}
+            </select>
+            {#if selectedArea}
+              <p class="text-muted mt-2 mb-1">
+                This will {editing ? 'update the reservation to' : 'create reservations for'} {selectedAreaResources.length} reservable tool(s)
+              </p>
+              <ul class="selected-tools list-unstyled mb-0">
+                {#each selectedAreaResources as r (r.resourceId)}
+                  {@const tutorialUrl = tutorialLink(r)}
+                  <li class="selected-tool">
+                    <span class="selected-tool-name">
+                      {#if r.imageUrl}
+                        <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
                       {/if}
-                    </label>
-                  {/each}
-                </div>
-              </div>
-              {#if selectedEditResource}
-                {@const tutorialUrl = tutorialLink(selectedEditResource)}
-                {#key selectedEditResource.resourceId}
-                  <ul class="selected-tools list-unstyled mt-2 mb-0">
-                    <li class="selected-tool">
-                      <span class="selected-tool-name">
-                        {#if selectedEditResource.imageUrl}
-                          <img class="selected-tool-image" src={selectedEditResource.imageUrl} alt={selectedEditResource.name} />
-                        {/if}
-                        <span>
-                          <strong>{selectedEditResource.name}</strong>
-                          {#if selectedEditResource.area}<div class="text-muted small">{selectedEditResource.area}</div>{/if}
-                        </span>
+                      <span>
+                        <strong>{r.name}</strong>
+                        {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
                       </span>
-                      <span class="selected-tool-status">{statusText(selectedEditResource)}</span>
-                      <span class="selected-tool-action">
-                        {#if tutorialUrl}
-                          <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${selectedEditResource.name} tutorial`} aria-label={`${selectedEditResource.name} tutorial`}>
-                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
-                          </a>
-                        {/if}
-                      </span>
-                    </li>
-                  </ul>
-                {/key}
-              {/if}
-            </div>
-          {:else}
-            <div>
-              <label class="form-label" for="form-area">Area <span class="text-danger" aria-hidden="true">*</span></label>
-              <select id="form-area" class="form-select" bind:value={form.area} on:change={() => { form.resourceIds = []; toolFilter = ''; }}>
-                <option value="">Select area...</option>
-                {#each areas as a}
-                  <option value={a.name}>{a.name}</option>
+                    </span>
+                    <span class="selected-tool-status">{statusText(r)}</span>
+                    <span class="selected-tool-action">
+                      {#if tutorialUrl}
+                        <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
+                          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
+                        </a>
+                      {/if}
+                    </span>
+                  </li>
                 {/each}
-              </select>
-              {#if selectedArea}
-                <p class="text-muted mt-2 mb-1">This will create reservations for {selectedAreaResources.length} reservable tool(s)</p>
-                <ul class="selected-tools list-unstyled mb-0">
-                  {#each selectedAreaResources as r (r.resourceId)}
-                    {@const tutorialUrl = tutorialLink(r)}
-                    <li class="selected-tool">
-                      <span class="selected-tool-name">
-                        {#if r.imageUrl}
-                          <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
-                        {/if}
-                        <span>{r.name}</span>
-                      </span>
-                      <span class="selected-tool-status">{statusText(r)}</span>
-                      <span class="selected-tool-action">
-                        {#if tutorialUrl}
-                          <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
-                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
-                          </a>
-                        {/if}
-                      </span>
-                    </li>
-                  {/each}
-                </ul>
-              {/if}
-            </div>
-            <div class="text-center">
-              <span class="badge rounded-pill text-bg-light border">or</span>
-            </div>
-            <div>
-              <label class="form-label" for="form-tool">Tools <span class="text-danger" aria-hidden="true">*</span></label>
-              <div class="border rounded p-2" on:change={() => form.area = ''}>
-                <input class="form-control form-control-sm mb-2" type="text" placeholder="Filter tools..." bind:value={toolFilter} on:keyup={(e) => toolFilter = e.currentTarget.value} />
-                <div style="max-height: 240px; overflow-y: auto;">
-                  {#each filteredCreateResources as r}
-                    {@const statusId = Number(r.statusId)}
-                    {@const historyUrl = historyLink(r)}
-                    <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1} class:red-tagged={statusId !== 1}>
-                      <input class="form-check-input" type="checkbox" value={String(r.resourceId)} bind:group={form.resourceIds} disabled={statusId !== 1} />
-                      <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
-                      <span class="flex-grow-1">{r.name}</span>
-                      {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && historyUrl}
-                        <a href={historyUrl} target="_blank" rel="noreferrer" class="small">maint. history</a>
-                      {/if}
-                    </label>
-                  {/each}
-                </div>
+              </ul>
+            {/if}
+          </div>
+          <div class="text-center">
+            <span class="badge rounded-pill text-bg-light border">or</span>
+          </div>
+          <div>
+            <label class="form-label" for="form-tool">Tools <span class="text-danger" aria-hidden="true">*</span></label>
+            <div class="border rounded p-2" on:change={() => form.area = ''}>
+              <input class="form-control form-control-sm mb-2" type="text" placeholder="Filter tools..." bind:value={toolFilter} on:keyup={(e) => toolFilter = e.currentTarget.value} />
+              <div style="max-height: 240px; overflow-y: auto;">
+                {#each filteredSelectableResources as r}
+                  {@const statusId = Number(r.statusId)}
+                  {@const historyUrl = historyLink(r)}
+                  {@const isSelected = selectedResourceIds.includes(String(r.resourceId))}
+                  <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1} class:red-tagged={statusId !== 1}>
+                    <input class="form-check-input" type="checkbox" value={String(r.resourceId)} bind:group={form.resourceIds} disabled={statusId !== 1 && !isSelected} />
+                    <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
+                    <span class="flex-grow-1">{r.name}</span>
+                    {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && historyUrl}
+                      <a href={historyUrl} target="_blank" rel="noreferrer" class="small">maint. history</a>
+                    {/if}
+                  </label>
+                {/each}
               </div>
-              <div class="form-text">Select one or more green/yellow tools. Red-tagged tools are not reservable.</div>
-              {#if selectedResources.length}
-                <p class="text-muted mt-2 mb-1">{selectedResources.length} tool(s) selected</p>
-                <ul class="selected-tools list-unstyled mb-0">
-                  {#each selectedResources as r (r.resourceId)}
-                    {@const tutorialUrl = tutorialLink(r)}
-                    <li class="selected-tool">
-                      <span class="selected-tool-name">
-                        {#if r.imageUrl}
-                          <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
-                        {/if}
-                        <span>{r.name}</span>
-                      </span>
-                      <span class="selected-tool-status">{statusText(r)}</span>
-                      <span class="selected-tool-action">
-                        {#if tutorialUrl}
-                          <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
-                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
-                          </a>
-                        {/if}
-                      </span>
-                    </li>
-                  {/each}
-                </ul>
-              {/if}
             </div>
-          {/if}
+            <div class="form-text">Select one or more green/yellow tools. Red-tagged tools are not reservable.</div>
+            {#if selectedResources.length}
+              <p class="text-muted mt-2 mb-1">{selectedResources.length} tool(s) selected</p>
+              <ul class="selected-tools list-unstyled mb-0">
+                {#each selectedResources as r (r.resourceId)}
+                  {@const tutorialUrl = tutorialLink(r)}
+                  <li class="selected-tool">
+                    <span class="selected-tool-name">
+                      {#if r.imageUrl}
+                        <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                      {/if}
+                      <span>
+                        <strong>{r.name}</strong>
+                        {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
+                      </span>
+                    </span>
+                    <span class="selected-tool-status">{statusText(r)}</span>
+                    <span class="selected-tool-action">
+                      {#if tutorialUrl}
+                        <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
+                          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
+                        </a>
+                      {/if}
+                    </span>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
           <div class="d-flex align-items-center">
             <button
               type="button"
@@ -1428,13 +1403,13 @@
             <div class="modal-footer d-flex flex-wrap align-items-center justify-content-start gap-2">
               <div class="d-flex flex-wrap gap-2">
                 <button class="btn btn-primary" disabled={submitting} on:click={submitReservation}>
-                  {submitting ? 'Saving...' : editingRef ? 'Update reservation' : 'Create reservation'}
+                  {submitting ? 'Saving...' : editing ? 'Update reservation' : 'Create reservation'}
                 </button>
-                {#if editingRef}
+                {#if editing}
                   <button class="btn btn-outline-secondary" disabled={submitting} on:click={cancelEdit}>
                     Cancel
                   </button>
-                  <button class="btn btn-outline-danger" disabled={submitting} on:click={() => cancelReservation(editingRef)}>
+                  <button class="btn btn-outline-danger" disabled={submitting} on:click={cancelReservation}>
                     Delete reservation
                   </button>
                 {/if}

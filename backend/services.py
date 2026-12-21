@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, time, timedelta, timezone
-from typing import Any
+from typing import Any, Collection
 
 from .config import get_config
 from .db import (
@@ -14,7 +14,7 @@ from .db import (
     list_reservations,
     parse_dt,
 )
-from .db import update_reservation as db_update_reservation
+from .db import update_reservation_group as db_update_reservation_group
 from .resource_cache import cache as resource_cache
 
 UTC = timezone.utc
@@ -140,7 +140,7 @@ def _enforce_user_limits(
     user: dict[str, Any],
     start: datetime,
     end: datetime,
-    exclude_reference: str | None = None,
+    exclude_references: Collection[str] = (),
 ) -> None:
     limits = _limits_for(user)
     lead_days = limits.get("lead_time_days")
@@ -153,10 +153,11 @@ def _enforce_user_limits(
 
     business_duration_hours = business_minutes(start, end) / 60.0
     max_duration = limits.get("max_duration_hours")
+    excluded = {str(ref) for ref in exclude_references if ref}
     existing = [
         r
         for r in list_reservations(user_id=str(user.get("id") or user.get("sub")))
-        if str(r.get("referenceNumber")) != str(exclude_reference or "")
+        if str(r.get("referenceNumber")) not in excluded
     ]
 
     max_active = limits.get("max_active")
@@ -207,7 +208,16 @@ def can_bypass_limits(user: dict[str, Any]) -> bool:
 
 def validate_reservation_input(
     data: dict[str, Any],
+    *,
+    allow_resource_ids: Collection[int] = (),
 ) -> tuple[list[dict[str, Any]], datetime, datetime]:
+    """Resolve the requested tools and window for a reservation.
+
+    ``allow_resource_ids`` lists resources already on the booking being edited:
+    a tool that has since gone red can stay on its existing reservation even
+    though it cannot be newly added.
+    """
+    allowed = {int(rid) for rid in allow_resource_ids}
     start = parse_dt(data.get("startDateTime") or data.get("startDate"))
     end = parse_dt(data.get("endDateTime") or data.get("endDate"))
     if not start or not end:
@@ -246,7 +256,10 @@ def validate_reservation_input(
 
     unique = {int(r["resourceId"]): r for r in resources}
     for resource in unique.values():
-        if int(resource.get("statusId", 1)) != 1:
+        if (
+            int(resource.get("statusId", 1)) != 1
+            and int(resource["resourceId"]) not in allowed
+        ):
             raise ValueError(f"Resource '{resource['name']}' is not available")
     return list(unique.values()), start, end
 
@@ -284,8 +297,12 @@ def update_reservation(
     reference_number: str,
     actor: dict[str, Any],
     data: dict[str, Any],
-) -> dict[str, Any]:
-    """Update one existing reservation, enforcing ownership and limits."""
+) -> list[dict[str, Any]]:
+    """Update a reservation and every record aggregated with it.
+
+    Individual records from the same user with the same start/end time are one
+    booking, so editing any of them re-tools and re-times the whole group.
+    """
     existing = get_reservation_by_ref(reference_number)
     if not existing:
         raise ValueError("Reservation not found")
@@ -293,9 +310,12 @@ def update_reservation(
     if not actor.get("isAdmin") and actor_id != str(existing["userId"]):
         raise PermissionError("You can only edit your own reservations")
 
-    resources, start, end = validate_reservation_input(data)
-    if len(resources) != 1:
-        raise ValueError("Editing requires exactly one resourceId")
+    group = _reservation_group(existing)
+    group_refs = [str(r["referenceNumber"]) for r in group]
+    resources, start, end = validate_reservation_input(
+        data,
+        allow_resource_ids=[int(r["resourceId"]) for r in group],
+    )
 
     owner = {
         "id": existing["userId"],
@@ -306,9 +326,7 @@ def update_reservation(
         "isAdmin": False,
     }
     if not actor.get("isAdmin"):
-        _enforce_user_limits(
-            owner, start, end, exclude_reference=existing["referenceNumber"]
-        )
+        _enforce_user_limits(owner, start, end, exclude_references=group_refs)
 
     if actor.get("isAdmin"):
         title = str(data.get("title") or existing["title"] or "Reservation")
@@ -321,9 +339,9 @@ def update_reservation(
         title = str(existing["userName"] or existing["userEmail"] or "Reservation")
         description = str(existing["description"] or "")
 
-    updated = db_update_reservation(
-        reference_number,
-        resources[0],
+    updated = db_update_reservation_group(
+        group_refs,
+        resources,
         start,
         end,
         title=title,
@@ -332,6 +350,20 @@ def update_reservation(
     if not updated:
         raise ValueError("Reservation not found")
     return updated
+
+
+def _reservation_group(existing: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return every record sharing ``existing``'s owner and start/end time."""
+    start = str(existing.get("startDate") or "")
+    end = str(existing.get("endDate") or "")
+    group = [
+        r
+        for r in list_reservations(user_id=str(existing["userId"]))
+        if str(r.get("startDate") or "") == start and str(r.get("endDate") or "") == end
+    ]
+    if not group:
+        group = [existing]
+    return group
 
 
 def cancel_reservation(reference_number: str, actor: dict[str, Any]) -> dict[str, Any]:

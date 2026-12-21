@@ -612,17 +612,27 @@ describe('reservations app', () => {
     cy.viewport(1280, 720);
   });
 
-  it('shows the same row for the tool being edited', () => {
+  it('shows the same rows for every tool in the booking being edited', () => {
     cy.viewport(1280, 900);
     mountApp({ hash: 'list' });
     cy.contains('tbody tr', 'Table Saw').find('td').first().click();
 
     cy.contains('.modal-title', 'Edit reservation').should('be.visible');
-    cy.get('.modal .selected-tool').should('have.length', 1);
-    cy.get('.modal .selected-tool .selected-tool-name').should('contain', 'Table Saw');
-    cy.get('.modal .selected-tool .selected-tool-status').should('have.text', 'Working Normally');
-    cy.get('.modal .selected-tool a.tutorial-link')
+    // Table Saw and Planer are one booking: both records are edited together.
+    cy.get('.modal .selected-tool').should('have.length', 2);
+    cy.contains('.modal .selected-tool', 'Table Saw')
+      .find('.selected-tool-name')
+      .should('contain', 'Table Saw')
+      .and('contain', 'Woodshop');
+    cy.contains('.modal .selected-tool', 'Table Saw')
+      .find('.selected-tool-status')
+      .should('have.text', 'Working Normally');
+    cy.contains('.modal .selected-tool', 'Table Saw')
+      .find('a.tutorial-link')
       .should('have.attr', 'href', 'https://learn.example.org/table-saw');
+    cy.contains('.modal .selected-tool', 'Planer')
+      .find('.selected-tool-status')
+      .should('have.text', 'Green');
 
     cy.viewport(1280, 720);
   });
@@ -1072,7 +1082,9 @@ describe('reservations app', () => {
     cy.contains('.modal button', 'Update reservation').scrollIntoView().should('be.visible');
     cy.contains('.modal button', 'Cancel').scrollIntoView().should('be.visible');
     cy.contains('.modal button', 'Delete reservation').scrollIntoView().should('be.visible');
-    cy.contains('label', 'Table Saw').find('input[type="radio"]').should('be.checked');
+    // Both records of the aggregated booking come up ticked.
+    cy.contains('label', 'Table Saw').find('input[type="checkbox"]').should('be.checked');
+    cy.contains('label', 'Planer').find('input[type="checkbox"]').should('be.checked');
 
     cy.contains('.modal button', 'Cancel').click();
     cy.get('.modal').should('not.exist');
@@ -1083,19 +1095,24 @@ describe('reservations app', () => {
     cy.get('#form-start').invoke('val', '11:00').trigger('input');
     cy.get('#form-end').invoke('val', '13:00').trigger('input');
     cy.intercept('PATCH', '**/api/reservations/R1', {
-      body: { reservation: reservationFixture({ referenceNumber: 'R1' }) }
+      body: {
+        reservation: reservationFixture({ referenceNumber: 'R1' }),
+        reservations: [reservationFixture({ referenceNumber: 'R1' })]
+      }
     }).as('update');
 
     cy.contains('.modal button', 'Update reservation').click();
     cy.wait('@update').then((interception) => {
-      expect(interception.request.body.resourceId).to.equal(1);
+      expect(interception.request.body.resourceId).to.be.undefined;
+      expect(interception.request.body.resourceIds).to.deep.equal([1, 2]);
       expect(interception.request.body.startDateTime).to.contain('T11:00:00');
       expect(interception.request.body.endDateTime).to.contain('T13:00:00');
     });
     cy.contains('.toast', 'Reservation updated').should('be.visible');
   });
 
-  it('edits the reservation for a specific tool by clicking its name in the list', () => {
+  it('uses the new reservation form when editing, and edits the whole booking', () => {
+    cy.viewport(1280, 900);
     mountApp({ hash: 'list' });
 
     // No Edit button remains; the tool names in the Resource cell are the links.
@@ -1111,18 +1128,57 @@ describe('reservations app', () => {
       .contains('Planer')
       .click();
     cy.contains('.modal-title', 'Edit reservation').should('be.visible');
-    cy.contains('label', 'Planer').find('input[type="radio"]').should('be.checked');
 
+    // Same layout as the create form: inline picker, area picker, tool
+    // checkboxes, selected-tool rows and the More chevron.
+    cy.get('.modal .date-picker').should('be.visible');
+    cy.get('.modal #form-area').should('be.visible');
+    cy.get('.modal #reservation-more').should('not.exist');
+    cy.contains('.modal button.more-toggle', 'More').scrollIntoView().should('be.visible');
+    cy.get('.modal input[type="radio"]').should('not.exist');
+
+    // Clicking any tool name opens the aggregated booking: both records are
+    // ticked, not just the Planer record that was clicked.
+    cy.get('.modal input[type="checkbox"][value="1"]').should('be.checked');
+    cy.get('.modal input[type="checkbox"][value="2"]').should('be.checked');
+    cy.contains('.modal p', '2 tool(s) selected').scrollIntoView().should('be.visible');
+
+    // Swap Table Saw out and Band Saw in, then move the booking.
+    cy.get('.modal input[type="checkbox"][value="1"]').uncheck();
+    cy.get('.modal input[type="checkbox"][value="3"]').check();
+    cy.contains('.modal p', '2 tool(s) selected').should('be.visible');
     cy.get('#form-start').invoke('val', '11:00').trigger('input');
     cy.get('#form-end').invoke('val', '13:00').trigger('input');
-    cy.intercept('PATCH', '**/api/reservations/R2', {
-      body: { reservation: reservationFixture({ referenceNumber: 'R2', resourceId: 2 }) }
-    }).as('updatePlaner');
+    cy.intercept('PATCH', '**/api/reservations/R1', {
+      body: {
+        reservation: reservationFixture({ referenceNumber: 'R1' }),
+        reservations: [reservationFixture({ referenceNumber: 'R1' })]
+      }
+    }).as('updateBooking');
     cy.contains('.modal button', 'Update reservation').scrollIntoView().click();
-    cy.wait('@updatePlaner').then((interception) => {
-      expect(interception.request.body.resourceId).to.equal(2);
+    cy.wait('@updateBooking').then((interception) => {
+      expect(interception.request.body.resourceIds).to.have.members([2, 3]);
       expect(interception.request.body.startDateTime).to.contain('T11:00:00');
+      expect(interception.request.body.endDateTime).to.contain('T13:00:00');
     });
+    cy.viewport(1280, 720);
+  });
+
+  it('cancels every record of an aggregated booking', () => {
+    mountApp({ hash: 'list' });
+    cy.contains('tbody tr', 'Table Saw').find('td').first().click();
+    cy.intercept('DELETE', '**/api/reservations/R1', { body: { ok: true } }).as('deleteSaw');
+    cy.intercept('DELETE', '**/api/reservations/R2', { body: { ok: true } }).as('deletePlaner');
+    cy.window().then((win) => {
+      cy.stub(win, 'confirm').as('confirm').returns(true);
+    });
+
+    cy.contains('.modal button', 'Delete reservation').scrollIntoView().click();
+    cy.wait('@deleteSaw');
+    cy.wait('@deletePlaner');
+    cy.get('@confirm').should('have.been.calledWith', 'Cancel this reservation for 2 tools?');
+    cy.get('.modal').should('not.exist');
+    cy.contains('.toast', 'Reservation cancelled').should('be.visible');
   });
 
   it('deletes a reservation while editing after confirmation', () => {

@@ -267,3 +267,149 @@ def test_area_reservation_expands(client):
     assert resp.status_code == 200
     created = resp.get_json()["reservations"]
     assert {r["resourceId"] for r in created} == {r1["resourceId"], r2["resourceId"]}
+
+
+def _book_two_tools(client):
+    _login_admin(client)
+    r1 = _create_resource(client, "Metal - Welder", "WELD1", "Metal")
+    r2 = _create_resource(client, "Metal - Grinder", "GRIND1", "Metal")
+    resp = client.post(
+        "/api/reservations",
+        json={
+            "resourceIds": [r1["resourceId"], r2["resourceId"]],
+            "startDateTime": "2026-02-01T10:00:00",
+            "endDateTime": "2026-02-01T11:00:00",
+            "title": "Shop time",
+        },
+    )
+    assert resp.status_code == 200
+    return r1, r2, resp.get_json()["reservations"]
+
+
+def test_editing_a_record_updates_every_record_of_the_booking(client):
+    _, _, created = _book_two_tools(client)
+    primary = created[0]["referenceNumber"]
+    resp = client.patch(
+        f"/api/reservations/{primary}",
+        json={
+            "resourceIds": [r["resourceId"] for r in created],
+            "startDateTime": "2026-02-01T12:00:00",
+            "endDateTime": "2026-02-01T13:00:00",
+            "title": "Moved shop time",
+        },
+    )
+    assert resp.status_code == 200
+    reservations = resp.get_json()["reservations"]
+    assert len(reservations) == 2
+    for reservation in reservations:
+        assert "T12:00:00" in reservation["startDate"]
+        assert "T13:00:00" in reservation["endDate"]
+        assert reservation["title"] == "Moved shop time"
+
+
+def test_editing_a_booking_adds_and_removes_tools(client):
+    _login_admin(client)
+    r1 = _create_resource(client, "Metal - Welder", "WELD1", "Metal")
+    r2 = _create_resource(client, "Metal - Grinder", "GRIND1", "Metal")
+    r3 = _create_resource(client, "Metal - Lathe", "LATHE1", "Metal")
+    created = client.post(
+        "/api/reservations",
+        json={
+            "resourceIds": [r1["resourceId"], r2["resourceId"]],
+            "startDateTime": "2026-02-01T10:00:00",
+            "endDateTime": "2026-02-01T11:00:00",
+        },
+    ).get_json()["reservations"]
+    primary = created[0]["referenceNumber"]
+
+    resp = client.patch(
+        f"/api/reservations/{primary}",
+        json={
+            "resourceIds": [r2["resourceId"], r3["resourceId"]],
+            "startDateTime": "2026-02-01T10:00:00",
+            "endDateTime": "2026-02-01T11:00:00",
+        },
+    )
+    assert resp.status_code == 200
+    updated = resp.get_json()["reservations"]
+    assert {r["resourceId"] for r in updated} == {
+        r2["resourceId"],
+        r3["resourceId"],
+    }
+    listed = client.get(
+        "/api/reservations?start=2026-02-01T00:00:00&end=2026-02-01T23:59:59"
+    ).get_json()["reservations"]
+    assert {r["resourceId"] for r in listed} == {r2["resourceId"], r3["resourceId"]}
+
+
+def test_editing_a_booking_is_rolled_back_when_a_tool_is_busy(client):
+    _login_admin(client)
+    r1 = _create_resource(client, "Metal - Welder", "WELD1", "Metal")
+    r2 = _create_resource(client, "Metal - Grinder", "GRIND1", "Metal")
+    created = client.post(
+        "/api/reservations",
+        json={
+            "resourceId": r1["resourceId"],
+            "startDateTime": "2026-02-01T10:00:00",
+            "endDateTime": "2026-02-01T11:00:00",
+        },
+    ).get_json()["reservations"]
+    primary = created[0]["referenceNumber"]
+
+    client.post("/auth/logout")
+    client.post(
+        "/auth/dev-login",
+        json={"email": "member@example.org", "name": "Member User", "roles": "Member"},
+    )
+    other = client.post(
+        "/api/reservations",
+        json={
+            "resourceId": r2["resourceId"],
+            "startDateTime": "2026-02-01T10:00:00",
+            "endDateTime": "2026-02-01T11:00:00",
+        },
+    ).get_json()["reservations"][0]
+
+    client.post("/auth/logout")
+    _login_admin(client)
+    resp = client.patch(
+        f"/api/reservations/{primary}",
+        json={
+            "resourceIds": [r1["resourceId"], r2["resourceId"]],
+            "startDateTime": "2026-02-01T10:00:00",
+            "endDateTime": "2026-02-01T11:00:00",
+        },
+    )
+    assert resp.status_code == 400
+    listed = client.get(
+        "/api/reservations?mine=0&start=2026-02-01T00:00:00&end=2026-02-01T23:59:59"
+    ).get_json()["reservations"]
+    by_ref = {r["referenceNumber"]: r for r in listed}
+    # The failed edit changed nothing: the admin's booking and the other
+    # member's conflicting reservation are both untouched.
+    assert set(by_ref) == {primary, other["referenceNumber"]}
+    assert by_ref[primary]["resourceId"] == r1["resourceId"]
+    assert by_ref[other["referenceNumber"]]["resourceId"] == r2["resourceId"]
+
+
+def test_editing_keeps_a_booked_tool_that_has_since_gone_red(client):
+    from backend.resource_cache import cache as resource_cache
+
+    r1, r2, created = _book_two_tools(client)
+    resource = resource_cache.get_resource(r1["resourceId"])
+    resource_cache.upsert_resource({**resource, "statusId": 2})
+
+    resp = client.patch(
+        f"/api/reservations/{created[0]['referenceNumber']}",
+        json={
+            "resourceIds": [r1["resourceId"], r2["resourceId"]],
+            "startDateTime": "2026-02-01T12:00:00",
+            "endDateTime": "2026-02-01T13:00:00",
+            "title": "Shop time",
+        },
+    )
+    assert resp.status_code == 200
+    assert {r["resourceId"] for r in resp.get_json()["reservations"]} == {
+        r1["resourceId"],
+        r2["resourceId"],
+    }
