@@ -290,6 +290,7 @@ function openNewReservationModal() {
 function mountApp({
   loggedIn = true,
   admin = true,
+  roles = null,
   hash = 'calendar',
   search = '',
   reservations = reservationFixtures,
@@ -307,7 +308,7 @@ function mountApp({
   }).as('config');
   cy.intercept('GET', '**/api/me', {
     body: {
-      user: { ...ME, roles: admin ? ['Admin'] : ['Member'], isAdmin: admin },
+      user: { ...ME, roles: roles || (admin ? ['Admin'] : ['Member']), isAdmin: admin },
       admin
     }
   }).as('me');
@@ -1712,6 +1713,15 @@ describe('reservations app', () => {
           });
         });
       });
+    });
+  });
+
+  it('collapses multiple roles into a count with a tooltip listing them', () => {
+    mountApp({ roles: ['Member', 'Shop Steward', 'Admin'] });
+
+    cy.contains('header .signed-in-line .user-group', '3 roles').then(($group) => {
+      expect($group.text().trim()).to.equal('3 roles');
+      expect($group.attr('title')).to.equal('Member, Shop Steward, Admin');
     });
   });
 

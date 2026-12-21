@@ -111,8 +111,11 @@
   let limitSummary = null;
   let limitsOpen = false;
   // Group/role label shown under the signed-in email, derived from the OIDC
-  // roles on the session user.
-  $: userGroup = (me?.roles?.length ? me.roles : admin ? ['Admin'] : []).join(', ');
+  // roles on the session user. More than one role collapses to a count, with
+  // the full list exposed as a hover tooltip.
+  $: userRoles = me?.roles?.length ? me.roles : admin ? ['Admin'] : [];
+  $: userGroup = userRoles.length > 1 ? `${userRoles.length} roles` : userRoles.join(', ');
+  $: userGroupTitle = userRoles.length > 1 ? userRoles.join(', ') : null;
   // Title, description and the limits/usage summary stay tucked away behind
   // the "More" chevron so the booking form stays compact.
   let showMore = false;
@@ -1493,7 +1496,7 @@
         </p>
         {#if userGroup || limitSummary}
           <p class="text-muted mb-0 signed-in-line">
-            {#if userGroup}<span class="user-group">{userGroup}</span>{/if}
+            {#if userGroup}<span class="user-group" title={userGroupTitle}>{userGroup}</span>{/if}
             {#if userGroup && limitSummary}<span class="meta-sep">•</span>{/if}
             {#if limitSummary}
               <button
