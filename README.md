@@ -95,6 +95,11 @@ For production, set `AUTH_DEV_MODE=false` and configure `oidc/issuer`,
 `oidc/client_id`, `oidc/client_secret`, and `oidc/redirect_uri`. Add the same
 client/redirect URI to `~/protohaven_api/config.yaml` under `oidc/clients`.
 
+`oidc/redirect_uri` must be this app's callback route,
+`https://<host>/auth/callback`. The provider sends the browser back there with
+`code` and `state`; if it points at any other path the app has no route for it
+and the visitor gets a 404 instead of a session.
+
 ## Email setup (Gmail API)
 
 Outgoing mail (reservation reminders and cancellation notices) defaults to the

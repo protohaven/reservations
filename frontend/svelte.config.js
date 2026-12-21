@@ -5,6 +5,13 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 const config = {
   preprocess: vitePreprocess(),
   kit: {
+    // Emit root-absolute asset URLs (/_app/...) instead of relative ones.
+    // Relative URLs made SvelteKit derive its base from whatever path the
+    // browser happened to land on, so visiting e.g. /oidc/callback requested
+    // /oidc/_app/... and got the SPA fallback HTML back as a module.
+    paths: {
+      relative: false
+    },
     adapter: adapter({
       pages: 'build',
       assets: 'build',

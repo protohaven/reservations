@@ -14,6 +14,12 @@ from .scheduler import refresh_resources
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 
+# The Svelte app is a single hash-routed page at "/". Anything else that is not
+# a real file in the build output is a 404 -- never index.html. Returning HTML
+# for missing assets or unknown paths made browsers report a blocked module
+# ("disallowed MIME type text/html") instead of a plain 404.
+SPA_PATHS = frozenset({"", "index.html"})
+
 
 def create_app() -> Flask:
     app = Flask(__name__, static_folder=STATIC_DIR, static_url_path="/static")
@@ -73,6 +79,8 @@ def create_app() -> Flask:
         full_path = os.path.join(STATIC_DIR, path) if path else ""
         if path and os.path.isfile(full_path):
             return send_from_directory(STATIC_DIR, path)
+        if path not in SPA_PATHS:
+            return jsonify({"error": "not found", "path": f"/{path}"}), 404
         index = os.path.join(STATIC_DIR, "index.html")
         if os.path.isfile(index):
             return send_from_directory(STATIC_DIR, "index.html")
