@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { api } from '$lib/api.js';
   import ReservationStats from './components/ReservationStats.svelte';
+  import ReservationGantt from './components/ReservationGantt.svelte';
 
   // Protohaven is in Eastern time; every rendered timestamp is pinned to that
   // zone instead of the browser's timezone/locale settings.
@@ -52,6 +53,33 @@
 
   function formatZonedTime(date, options) {
     return new Intl.DateTimeFormat(LOCALE, { timeZone: TIME_ZONE, ...options }).format(date);
+  }
+
+  // Convert a Protohaven wall-clock date + HH:MM into an epoch timestamp. The
+  // browser's own timezone never enters into it, so the timeline lines up with
+  // the times the form shows.
+  function easternWallToMs(key, time) {
+    const { year, month, day } = isoDateParts(key);
+    const [hour, minute] = String(time || '00:00').split(':').map(Number);
+    const wall = Date.UTC(year, month, day, hour || 0, minute || 0, 0);
+    let utc = wall;
+    for (let i = 0; i < 3; i += 1) {
+      const parts = zonedParts(new Date(utc));
+      const offset =
+        Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second) -
+        utc;
+      const next = wall - offset;
+      if (next === utc) break;
+      utc = next;
+    }
+    return utc;
+  }
+
+  function dayBoundsMs(key) {
+    return {
+      start: easternWallToMs(key, '00:00'),
+      end: easternWallToMs(shiftIsoDate(key, 1), '00:00')
+    };
   }
 
   let loading = true;
@@ -123,6 +151,8 @@
   let showFormModal = false;
   // Enlarged tool photo shown over the form when a thumbnail is clicked.
   let lightbox = null;
+  // Wall clock used for "today" and the current-time anchor on the timeline.
+  let nowMs = Date.now();
 
   // The reservations list is an agenda that starts at `listAnchor` (today by
   // default) and runs forward, so past reservations are hidden unless the
@@ -156,7 +186,6 @@
   function defaultForm() {
     const tomorrow = shiftIsoDate(isoDate(new Date()), 1);
     return {
-      area: '',
       resourceIds: [],
       date: tomorrow,
       endDate: tomorrow,
@@ -279,6 +308,126 @@
     return '';
   }
 
+  // --- Reservation timelines (Gantt) -------------------------------------
+  const GANTT_MINUTE = 60000;
+  const GANTT_HOUR = 60 * GANTT_MINUTE;
+
+  // Start/end of a reservation as epoch milliseconds, or null when unusable.
+  function reservationMs(reservation) {
+    const start = new Date(reservation?.startDate).getTime();
+    const end = new Date(reservation?.endDate || reservation?.startDate).getTime();
+    if (isNaN(start) || isNaN(end)) return null;
+    return { start, end: end > start ? end : start };
+  }
+
+  function overlapsRange(reservation, range) {
+    if (!range) return false;
+    const span = reservationMs(reservation);
+    if (!span) return false;
+    return span.start < range.end && span.end > range.start;
+  }
+
+  // One bar of the timeline. `conflict` marks a bar that overlaps the
+  // reservation being created or edited.
+  function ganttBar(reservation, rowId, { conflict = false } = {}) {
+    const span = reservationMs(reservation);
+    if (!span) return null;
+    const toolName =
+      displayResourceName(reservation.resource) || toolNameById(rowId) || 'Reservation';
+    const owner = String(reservation.user?.name || reservation.userName || '').trim();
+    const when = `${fmtTime(reservation.startDate)} – ${fmtEndStamp(
+      reservation.startDate,
+      reservation.endDate
+    )}`;
+    return {
+      id: `${reservation.referenceNumber ?? rowId}@${span.start}`,
+      rowId,
+      start: span.start,
+      end: span.end,
+      title: toolName,
+      detail: owner ? `${when} · ${owner}` : when,
+      conflict,
+      mine: reservationBelongsToMe(reservation),
+      color: calendarBackground(reservation.resource?.color)
+    };
+  }
+
+  // Window of the new/edit reservation, or null while the times are invalid.
+  function formRangeMs(f) {
+    if (!f || !f.date || !f.start || !f.end) return null;
+    const endDate = f.multiDay ? f.endDate || f.date : f.date;
+    if (!endDate) return null;
+    const start = easternWallToMs(f.date, f.start);
+    const end = easternWallToMs(endDate, f.end);
+    if (!start || !end || end <= start) return null;
+    return { start, end };
+  }
+
+  // Reservations that belong on the modal's timeline: the selected tools,
+  // minus the records of the booking being edited (they are the selection).
+  function modalGanttBarsFor(list, toolIds, excludedRefs, range) {
+    const tools = new Set(toolIds || []);
+    const excluded = new Set(excludedRefs || []);
+    const bars = [];
+    for (const reservation of list || []) {
+      if (excluded.has(reservation.referenceNumber)) continue;
+      const rowId = reservationToolId(reservation);
+      if (!tools.has(rowId)) continue;
+      const bar = ganttBar(reservation, rowId, { conflict: overlapsRange(reservation, range) });
+      if (bar) bars.push(bar);
+    }
+    return bars;
+  }
+
+  // The modal's timeline shows the reservation being edited plus a quarter of
+  // it either side, widened to take in any booking that lands in that padding.
+  function ganttWindowFor(range, bars) {
+    if (!range) return null;
+    const span = Math.max(range.end - range.start, GANTT_MINUTE);
+    const pad = Math.max(30 * GANTT_MINUTE, span * 0.25);
+    let start = range.start - pad;
+    let end = range.end + pad;
+    for (const bar of bars || []) {
+      if (bar.end > start && bar.start < end) {
+        start = Math.min(start, bar.start);
+        end = Math.max(end, bar.end);
+      }
+    }
+    start = Math.floor(start / GANTT_HOUR) * GANTT_HOUR;
+    end = Math.ceil(end / GANTT_HOUR) * GANTT_HOUR;
+    if (end - start < 2 * GANTT_HOUR) end = start + 2 * GANTT_HOUR;
+    return { start, end };
+  }
+
+  // Timeline for one day of the Reservations list: one row per tool booked
+  // that day, every bar clamped to the day.
+  function dayGanttChart(dayKey, list, today, now) {
+    const bounds = dayBoundsMs(dayKey);
+    const rows = new Map();
+    const bars = [];
+    for (const reservation of list || []) {
+      const rowId = reservationToolId(reservation);
+      if (!rowId || !overlapsRange(reservation, bounds)) continue;
+      if (!rows.has(rowId)) {
+        rows.set(rowId, {
+          id: rowId,
+          label: displayResourceName(reservation.resource) || toolNameById(rowId)
+        });
+      }
+      const bar = ganttBar(reservation, rowId);
+      if (bar) bars.push(bar);
+    }
+    bars.sort((a, b) => a.start - b.start);
+    return {
+      rows: [...rows.values()].sort((a, b) => a.label.localeCompare(b.label)),
+      bars,
+      windowStart: bounds.start,
+      windowEnd: bounds.end,
+      anchors:
+        dayKey === today ? [{ id: 'now', kind: 'now', at: now, label: `Now ${fmtTime(now)}` }] : []
+    };
+  }
+
   function statusName(resource) {
     const status = String(resource?.status || '').trim().toLowerCase();
     if (['green', 'yellow', 'red'].includes(status)) {
@@ -362,6 +511,26 @@
     return [resource.name, resource.area, resource.toolCode].some((value) =>
       String(value || '').toLowerCase().includes(q)
     );
+  }
+
+  // Areas listed at the bottom of the tool picker's menu: every area, or the
+  // ones whose name matches the filter, each with the reservable tools that
+  // clicking it would tick.
+  function areaOptionsFor(list, query, selectedIds) {
+    const q = String(query || '').trim().toLowerCase();
+    const selected = new Set(selectedIds || []);
+    return (list || [])
+      .map((area) => {
+        const resources = (area.resources || []).filter((r) => Number(r.statusId) === 1);
+        return {
+          name: String(area.name || ''),
+          resources,
+          selected:
+            resources.length > 0 && resources.every((r) => selected.has(String(r.resourceId)))
+        };
+      })
+      .filter((area) => area.name && (!q || area.name.toLowerCase().includes(q)))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   function sortToolsByStatus(items) {
@@ -814,7 +983,7 @@
   $: pickerDays = buildCalendar(pickerYear, pickerMonth, []);
   // Kept reactive so the highlighted interval follows the form's dates.
   $: pickerInterval = pickerRange(form.date, form.endDate, form.multiDay);
-  $: todayKey = isoDate(new Date());
+  $: todayKey = isoDate(new Date(nowMs));
   $: visibleReservations = reservations.filter((r) => {
     if (areaFilter.length && !areaFilter.includes(reservationArea(r))) return false;
     if (toolFilterIds.length && !toolFilterIds.includes(reservationToolId(r))) return false;
@@ -845,17 +1014,137 @@
   );
   $: listDayGroups = groupClustersByDate(listClusters);
   $: listDaySections = withEmptyDays(listDayGroups, todayKey, listAnchor);
-  $: selectedArea = areas.find((a) => a.name === form.area) || null;
-  $: selectedAreaResources = selectedArea
-    ? selectedArea.resources.filter((r) => Number(r.statusId) === 1)
-    : [];
-  $: selectableResources = resources.filter((r) => !form.area || r.area === form.area);
+
+  // --- Reservations list timelines ---------------------------------------
+  // Which tool row of a day's timeline is highlighted in the list, if any.
+  let ganttHover = { dayKey: '', rowId: null };
+
+  function setGanttHover(dayKey, rowId) {
+    ganttHover = rowId ? { dayKey, rowId } : { dayKey: '', rowId: null };
+  }
+
+  function clusterHasGanttRow(dayKey, cluster, hover) {
+    if (!hover?.rowId || hover.dayKey !== dayKey) return false;
+    if (hover.rowId === '*') return true;
+    const bounds = dayBoundsMs(dayKey);
+    return (cluster?.reservations || []).some(
+      (reservation) =>
+        reservationToolId(reservation) === hover.rowId && overlapsRange(reservation, bounds)
+    );
+  }
+
+  // Keys of the list rows under the hovered timeline item. Derived up front so
+  // the row's class directive tracks a single value instead of running the
+  // lookup inside the nested day/cluster loops.
+  $: ganttHighlightedRows = (() => {
+    const keys = new Set();
+    if (!ganttHover.rowId) return keys;
+    for (const group of listDaySections) {
+      for (const cluster of group.clusters) {
+        if (clusterHasGanttRow(group.key, cluster, ganttHover)) keys.add(cluster.key);
+      }
+    }
+    return keys;
+  })();
+
+  $: listDayCharts = (() => {
+    const charts = new Map();
+    if (tab !== 'list') return charts;
+    for (const group of listDaySections) {
+      const chart = dayGanttChart(group.key, visibleReservations, todayKey, nowMs);
+      if (chart.rows.length) charts.set(group.key, chart);
+    }
+    return charts;
+  })();
+
   $: selectedResourceIds = (form.resourceIds || []).map(String);
   $: selectedResources = resources.filter((r) => selectedResourceIds.includes(String(r.resourceId)));
   $: editing = editingRefs.length > 0;
   $: filteredSelectableResources = sortToolsByStatus(
-    selectableResources.filter((r) => matchesToolFilter(r, toolFilter))
+    resources.filter((r) => matchesToolFilter(r, toolFilter))
   );
+  $: areaOptions = areaOptionsFor(areas, toolFilter, selectedResourceIds);
+
+  // --- Reservation modal timeline ----------------------------------------
+  let ganttReservations = [];
+  // Range key whose reservations are loaded (or loading) for the modal.
+  let ganttKey = '';
+  let ganttInFlight = null;
+  let ganttRequestId = 0;
+
+  function ganttRangeKey(startKey, endKey) {
+    return `${startKey}|${endKey || startKey}`;
+  }
+
+  // Fetch the reservations behind the modal's timeline. A day either side of
+  // the reservation is included so bars running into it are drawn in full.
+  async function loadGanttReservations(startKey, endKey) {
+    if (!startKey) return null;
+    const key = ganttRangeKey(startKey, endKey);
+    if (key === ganttKey) return ganttInFlight;
+    ganttKey = key;
+    ganttReservations = [];
+    const requestId = ++ganttRequestId;
+    const params = new URLSearchParams({
+      mine: '0',
+      start: `${shiftIsoDate(startKey, -1)}T00:00:00`,
+      end: `${shiftIsoDate(endKey || startKey, 1)}T23:59:59`
+    });
+    ganttInFlight = (async () => {
+      try {
+        const data = await api.get(`/api/reservations?${params.toString()}`);
+        if (requestId !== ganttRequestId) return;
+        ganttReservations = data.reservations || [];
+      } catch (e) {
+        // The timeline is a convenience: a failed fetch must not block booking.
+        if (requestId === ganttRequestId) {
+          ganttReservations = [];
+          ganttKey = '';
+        }
+      } finally {
+        if (requestId === ganttRequestId) ganttInFlight = null;
+      }
+    })();
+    return ganttInFlight;
+  }
+
+  function resetGanttCache() {
+    ganttKey = '';
+    ganttInFlight = null;
+    ganttReservations = [];
+  }
+
+  $: if (showFormModal && form.date) {
+    loadGanttReservations(form.date, form.multiDay ? form.endDate || form.date : form.date);
+  }
+
+  $: modalGanttRows = sortToolsByStatus(selectedResources).map((r) => ({
+    id: String(r.resourceId),
+    label: displayResourceName(r)
+  }));
+  $: modalGanttToolIds = selectedResources.map((r) => String(r.resourceId));
+  $: formRange = formRangeMs(form);
+  $: modalGanttBars = modalGanttBarsFor(
+    ganttReservations,
+    modalGanttToolIds,
+    editingRefs,
+    formRange
+  );
+  $: modalGanttWindow = ganttWindowFor(formRange, modalGanttBars);
+  $: modalGanttAnchors = formRange
+    ? [
+        {
+          id: 'start',
+          kind: 'start',
+          at: formRange.start,
+          label: `Start ${fmtTime(formRange.start)}`
+        },
+        { id: 'end', kind: 'end', at: formRange.end, label: `End ${fmtTime(formRange.end)}` }
+      ]
+    : [];
+  $: modalConflicts = modalGanttBars.filter((bar) => bar.conflict);
+  $: hasConflict = modalConflicts.length > 0;
+  $: showModalGantt = Boolean(modalGanttRows.length && modalGanttWindow);
   $: pendingBusinessHours = businessHoursBetween(
     form.date,
     form.start,
@@ -1050,6 +1339,7 @@
     error = '';
     message = '';
     warning = '';
+    resetGanttCache();
     showFormModal = true;
   }
 
@@ -1064,6 +1354,7 @@
     error = '';
     message = '';
     warning = '';
+    resetGanttCache();
   }
 
   function setListAnchor(key) {
@@ -1145,6 +1436,28 @@
   function clearFilters() {
     areaFilter = [];
     toolFilterIds = [];
+  }
+
+  // Ticking a tool in the modal's picker adds it to the selection.
+  function toggleToolSelection(resource, checked) {
+    const id = String(resource?.resourceId ?? '');
+    if (!id) return;
+    const current = (form.resourceIds || []).map(String);
+    if (checked) {
+      if (!current.includes(id)) form.resourceIds = [...current, id];
+    } else {
+      form.resourceIds = current.filter((value) => value !== id);
+    }
+  }
+
+  // Clicking an area at the bottom of the picker ticks every reservable tool
+  // in it, on top of whatever is already selected.
+  function selectAreaTools(area) {
+    const ids = (area?.resources || [])
+      .filter((r) => Number(r.statusId) === 1)
+      .map((r) => String(r.resourceId));
+    if (!ids.length) return;
+    form.resourceIds = [...new Set([...(form.resourceIds || []).map(String), ...ids])];
   }
 
   // Clicking a tool in the Tools tab narrows the reservations to that tool and
@@ -1255,8 +1568,21 @@
     const endDate = form.multiDay ? form.endDate : form.date;
     const endDateTime = `${endDate}T${form.end}:00`;
     const isEditing = editing;
-    if (!form.area && (!form.resourceIds || form.resourceIds.length === 0)) {
-      error = 'Select an area or at least one tool';
+    if (!form.resourceIds || form.resourceIds.length === 0) {
+      error = 'Select at least one tool';
+      return;
+    }
+    // Make sure the timeline has loaded before trusting it to clear a booking.
+    const range = formRangeMs(form);
+    await loadGanttReservations(form.date, endDate);
+    const conflicts = modalGanttBarsFor(
+      ganttReservations,
+      selectedResources.map((r) => String(r.resourceId)),
+      editingRefs,
+      range
+    ).filter((bar) => bar.conflict);
+    if (conflicts.length) {
+      error = `Conflicts with ${conflicts.length} existing reservation(s) for the selected tool(s)`;
       return;
     }
     const businessHours = config?.businessHours || { start: 10, end: 22 };
@@ -1274,13 +1600,9 @@
         startDateTime,
         endDateTime
       };
-      // The same area-or-tools payload works for both creating and editing;
-      // the backend re-tools every record aggregated with the edited one.
-      if (form.area) {
-        payload.area = form.area;
-      } else {
-        payload.resourceIds = (form.resourceIds || []).map(Number);
-      }
+      // The same tools payload works for both creating and editing; the
+      // backend re-tools every record aggregated with the edited one.
+      payload.resourceIds = (form.resourceIds || []).map(Number);
       const data = isEditing
         ? await api.patch(`/api/reservations/${editingRefs[0]}`, payload)
         : await api.post('/api/reservations', payload);
@@ -1294,6 +1616,7 @@
       toolFilter = '';
       showMore = false;
       showFormModal = false;
+      resetGanttCache();
       await loadReservations();
     } catch (e) {
       error = e.message;
@@ -1327,6 +1650,7 @@
     toolFilter = '';
     showMore = false;
     showFormModal = false;
+    resetGanttCache();
     await loadReservations();
   }
 
@@ -1351,7 +1675,6 @@
     const endDate = isoDate(new Date(primary.endDate));
     pickerRangeAnchor = '';
     form = {
-      area: '',
       resourceIds: group.map((r) => String(r.resourceId || '')),
       date: startDate,
       endDate,
@@ -1366,6 +1689,7 @@
     warning = '';
     toolFilter = '';
     showMore = false;
+    resetGanttCache();
     showFormModal = true;
   }
 
@@ -1418,8 +1742,14 @@
   onMount(() => {
     syncTabFromHash();
     window.addEventListener('hashchange', syncTabFromHash);
+    // Keep "today" and the current-time anchor on the timeline fresh without
+    // forcing a reload.
+    const clock = setInterval(() => (nowMs = Date.now()), 30000);
     loadMe();
-    return () => window.removeEventListener('hashchange', syncTabFromHash);
+    return () => {
+      window.removeEventListener('hashchange', syncTabFromHash);
+      clearInterval(clock);
+    };
   });
 </script>
 
@@ -1693,13 +2023,30 @@
                       {#if group.key === todayKey}<span class="badge text-bg-primary ms-2">Today</span>{/if}
                     </th>
                   </tr>
+                  {#if listDayCharts.get(group.key)}
+                    {@const chart = listDayCharts.get(group.key)}
+                    <tr class="gantt-row" data-gantt-day={group.key}>
+                      <td colspan="4">
+                        <ReservationGantt
+                          rows={chart.rows}
+                          bars={chart.bars}
+                          windowStart={chart.windowStart}
+                          windowEnd={chart.windowEnd}
+                          anchors={chart.anchors}
+                          highlightRow={ganttHover.dayKey === group.key ? ganttHover.rowId : null}
+                          ariaLabel={`${fmtDayHeading(group.key)} reservations timeline`}
+                          onHover={(rowId) => setGanttHover(group.key, rowId)}
+                        />
+                      </td>
+                    </tr>
+                  {/if}
                   {#if group.clusters.length === 0}
                     <tr class="empty-row">
                       <td colspan="4" class="text-muted">No reservations</td>
                     </tr>
                   {/if}
                   {#each group.clusters as cluster (cluster.key)}
-                    <tr class="reservation-row" class:mine={clusterBelongsToMe(cluster)} class:other-user={!clusterBelongsToMe(cluster)} class:focused={clusterHasFocus(cluster)} data-reservation-ref={clusterFocusRef(cluster)} role="button" tabindex="0" on:click={() => editReservation(cluster.reservations[0])} on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}>
+                    <tr class="reservation-row" class:mine={clusterBelongsToMe(cluster)} class:other-user={!clusterBelongsToMe(cluster)} class:focused={clusterHasFocus(cluster)} class:gantt-highlight={ganttHighlightedRows.has(cluster.key)} data-reservation-ref={clusterFocusRef(cluster)} role="button" tabindex="0" on:click={() => editReservation(cluster.reservations[0])} on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}>
                       <td>{fmtTime(cluster.startDate)} – {fmtEndStamp(cluster.startDate, cluster.endDate)}</td>
                       <td>{fmtDuration(cluster.startDate, cluster.endDate)}</td>
                       <td>
@@ -1814,130 +2161,117 @@
               </div>
             </div>
           </div>
-          <div>
-            <label class="form-label" for="form-area">Area <span class="text-danger" aria-hidden="true">*</span></label>
-            <select id="form-area" class="form-select" bind:value={form.area} on:change={() => { form.resourceIds = []; toolFilter = ''; }}>
-              <option value="">Select area...</option>
-              {#each areas as a}
-                <option value={a.name}>{a.name}</option>
-              {/each}
-            </select>
-            {#if selectedArea}
-              <p class="text-muted mt-2 mb-1">
-                This will {editing ? 'update the reservation to' : 'create reservations for'} {selectedAreaResources.length} reservable tool(s)
-              </p>
-              <ul class="selected-tools list-unstyled mb-0">
-                {#each selectedAreaResources as r (r.resourceId)}
-                  {@const tutorialUrl = tutorialLink(r)}
-                  {@const historyUrl = historyLink(r)}
-                  <li class="selected-tool">
-                    <div class="selected-tool-main">
-                      <span class="selected-tool-name">
-                        {#if r.imageUrl}
-                          <button
-                            type="button"
-                            class="selected-tool-thumb"
-                            title={`View ${r.name} photo`}
-                            aria-label={`View ${r.name} photo`}
-                            on:click|stopPropagation={() => openLightbox(r)}
-                          >
-                            <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
-                          </button>
-                        {/if}
-                        <span class="selected-tool-label">
-                          <strong>{r.name}</strong>
-                          {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
-                        </span>
-                      </span>
-                      <span class="selected-tool-status">{statusText(r)}</span>
-                    </div>
-                    <span class="selected-tool-action">
-                      {#if tutorialUrl}
-                        <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
-                          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
-                        </a>
-                      {/if}
-                      {#if historyUrl}
-                        <a class="history-link" href={historyUrl} target="_blank" rel="noreferrer" title={`${r.name} maintenance history`} aria-label={`${r.name} maintenance history`}>
-                          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"/><path d="M12 7v5l3 2"/></svg>
-                        </a>
-                      {/if}
-                    </span>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </div>
-          <div class="text-center">
-            <span class="badge rounded-pill text-bg-light border">or</span>
-          </div>
+          {#if showModalGantt}
+            <div class="reservation-gantt" data-gantt="modal">
+              <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1">
+                <strong class="small">Existing reservations</strong>
+                {#if hasConflict}
+                  <span class="badge text-bg-danger conflict-badge">{modalConflicts.length} conflict(s)</span>
+                {:else}
+                  <span class="badge bg-success-subtle text-success border conflict-badge">No conflicts</span>
+                {/if}
+              </div>
+              <ReservationGantt
+                rows={modalGanttRows}
+                bars={modalGanttBars}
+                windowStart={modalGanttWindow.start}
+                windowEnd={modalGanttWindow.end}
+                anchors={modalGanttAnchors}
+                selection={formRange}
+                ariaLabel="Existing reservations for the selected tools"
+              />
+              {#if hasConflict}
+                <div class="text-danger small conflict-alert mt-1" role="alert">
+                  Overlaps {modalConflicts.length} existing reservation(s) — pick another time or tool.
+                </div>
+              {/if}
+            </div>
+          {/if}
           <div>
             <label class="form-label" for="form-tool">Tools <span class="text-danger" aria-hidden="true">*</span></label>
-            <div class="border rounded p-2" on:change={() => form.area = ''}>
-              <input class="form-control form-control-sm mb-2" type="text" placeholder="Filter tools..." bind:value={toolFilter} on:keyup={(e) => toolFilter = e.currentTarget.value} />
-              <div style="max-height: 240px; overflow-y: auto;">
-                {#each filteredSelectableResources as r}
-                  {@const statusId = Number(r.statusId)}
-                  {@const historyUrl = historyLink(r)}
-                  {@const isSelected = selectedResourceIds.includes(String(r.resourceId))}
-                  <label class="form-check d-flex align-items-center gap-2 mb-1" class:text-muted={statusId !== 1} class:red-tagged={statusId !== 1}>
-                    <input class="form-check-input" type="checkbox" value={String(r.resourceId)} bind:group={form.resourceIds} disabled={statusId !== 1 && !isSelected} />
-                    <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
-                    <span class="flex-grow-1">{r.name}</span>
-                    {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && historyUrl}
-                      <a class="history-link" href={historyUrl} target="_blank" rel="noreferrer" title={`${r.name} maintenance history`} aria-label={`${r.name} maintenance history`}>
-                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"/><path d="M12 7v5l3 2"/></svg>
-                      </a>
-                    {/if}
-                  </label>
-                {/each}
+            <div class="tool-picker border rounded p-2">
+              <input
+                id="form-tool"
+                class="form-control form-control-sm mb-2"
+                type="text"
+                placeholder="Filter tools or areas..."
+                autocomplete="off"
+                bind:value={toolFilter}
+                on:keyup={(e) => toolFilter = e.currentTarget.value}
+              />
+              <div class="tool-picker-scroll">
+                <ul class="selected-tools tool-picker-list list-unstyled mb-0">
+                  {#each filteredSelectableResources as r (r.resourceId)}
+                    {@const statusId = Number(r.statusId)}
+                    {@const checked = selectedResourceIds.includes(String(r.resourceId))}
+                    <li
+                      class="selected-tool tool-option"
+                      class:selected={checked}
+                      class:text-muted={statusId !== 1}
+                      class:red-tagged={statusId !== 1}
+                    >
+                      <label class="selected-tool-main">
+                        <span class="selected-tool-name">
+                          <input
+                            class="form-check-input"
+                            type="checkbox"
+                            value={String(r.resourceId)}
+                            checked={checked}
+                            disabled={statusId !== 1 && !checked}
+                            on:change={(e) => toggleToolSelection(r, e.currentTarget.checked)}
+                          />
+                          {#if r.imageUrl}
+                            <button
+                              type="button"
+                              class="selected-tool-thumb"
+                              title={`View ${r.name} photo`}
+                              aria-label={`View ${r.name} photo`}
+                              on:click|preventDefault|stopPropagation={() => openLightbox(r)}
+                            >
+                              <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                            </button>
+                          {/if}
+                          <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
+                          <span class="selected-tool-label">
+                            <strong>{r.name}</strong>
+                            {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
+                          </span>
+                        </span>
+                        <span class="selected-tool-status">{statusText(r)}</span>
+                      </label>
+                    </li>
+                  {/each}
+                </ul>
+                {#if !filteredSelectableResources.length}
+                  <p class="text-muted small mb-0">No tools match this filter.</p>
+                {/if}
+                {#if areaOptions.length}
+                  <div class="area-options">
+                    <p class="area-options-heading text-muted mb-1">Areas</p>
+                    <ul class="tool-picker-list list-unstyled mb-0">
+                      {#each areaOptions as area (area.name)}
+                        <li class="area-option" class:selected={area.selected}>
+                          <button
+                            type="button"
+                            class="area-option-button"
+                            title={`Select every tool in ${area.name}`}
+                            on:click={() => selectAreaTools(area)}
+                          >
+                            <span class="area-option-name">{area.name}</span>
+                            <span class="text-muted small area-option-count">{area.resources.length} tool(s)</span>
+                            <span class="area-option-tools text-muted small">
+                              {area.resources.map((r) => displayResourceName(r)).join(', ') || 'No reservable tools'}
+                            </span>
+                          </button>
+                        </li>
+                      {/each}
+                    </ul>
+                  </div>
+                {/if}
               </div>
             </div>
             <div class="form-text">Select one or more green/yellow tools. Red-tagged tools are not reservable.</div>
-            {#if selectedResources.length}
-              <p class="text-muted mt-2 mb-1">{selectedResources.length} tool(s) selected</p>
-              <ul class="selected-tools list-unstyled mb-0">
-                {#each selectedResources as r (r.resourceId)}
-                  {@const tutorialUrl = tutorialLink(r)}
-                  {@const historyUrl = historyLink(r)}
-                  <li class="selected-tool">
-                    <div class="selected-tool-main">
-                      <span class="selected-tool-name">
-                        {#if r.imageUrl}
-                          <button
-                            type="button"
-                            class="selected-tool-thumb"
-                            title={`View ${r.name} photo`}
-                            aria-label={`View ${r.name} photo`}
-                            on:click|stopPropagation={() => openLightbox(r)}
-                          >
-                            <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
-                          </button>
-                        {/if}
-                        <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
-                        <span class="selected-tool-label">
-                          <strong>{r.name}</strong>
-                          {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
-                        </span>
-                      </span>
-                      <span class="selected-tool-status">{statusText(r)}</span>
-                    </div>
-                    <span class="selected-tool-action">
-                      {#if tutorialUrl}
-                        <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
-                          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
-                        </a>
-                      {/if}
-                      {#if historyUrl}
-                        <a class="history-link" href={historyUrl} target="_blank" rel="noreferrer" title={`${r.name} maintenance history`} aria-label={`${r.name} maintenance history`}>
-                          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"/><path d="M12 7v5l3 2"/></svg>
-                        </a>
-                      {/if}
-                    </span>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
+            <p class="text-muted mt-2 mb-0 selected-count">{selectedResources.length} tool(s) selected</p>
           </div>
           <div class="d-flex align-items-center">
             <button
@@ -1972,7 +2306,7 @@
             </div>
             <div class="modal-footer d-flex flex-wrap align-items-center justify-content-start gap-2">
               <div class="d-flex flex-wrap gap-2">
-                <button class="btn btn-primary" disabled={submitting} on:click={submitReservation}>
+                <button class="btn btn-primary" disabled={submitting || hasConflict} on:click={submitReservation}>
                   {submitting ? 'Saving...' : editing ? 'Update reservation' : 'Create reservation'}
                 </button>
                 {#if editing}
@@ -2145,6 +2479,11 @@
         </div>
       </section>
     {/if}
+    <footer class="app-footer text-muted small">
+      <a href="https://github.com/protohaven/reservations" target="_blank" rel="noreferrer">
+        protohaven/reservations on GitHub
+      </a>
+    </footer>
   </div>
 {/if}
 
@@ -2373,12 +2712,62 @@
     line-height: 1.3;
     overflow-wrap: anywhere;
   }
-  .selected-tool-action {
-    justify-self: end;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5rem;
+  .tool-picker-scroll { max-height: 22rem; overflow-y: auto; }
+  .tool-picker-list { display: flex; flex-direction: column; gap: 0.35rem; }
+  .tool-option { padding: 0.4rem 0.5rem; }
+  .tool-option .selected-tool-main { cursor: pointer; }
+  .tool-option .form-check-input { flex: none; margin: 0; }
+  .tool-option.selected { border-color: var(--bs-primary, #68c8e1); background: #eef8fc; }
+  .area-options {
+    margin-top: 0.5rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid #dee2e6;
   }
+  .area-options-heading {
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .area-option-button {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.05rem 0.5rem;
+    width: 100%;
+    padding: 0.4rem 0.5rem;
+    text-align: left;
+    border: 1px solid #dee2e6;
+    border-radius: 0.375rem;
+    background: #fff;
+  }
+  .area-option-button:hover,
+  .area-option-button:focus-visible {
+    background: #f1f9fc;
+    border-color: var(--bs-primary, #68c8e1);
+  }
+  .area-option.selected .area-option-button {
+    border-color: var(--bs-primary, #68c8e1);
+    background: #eef8fc;
+  }
+  .area-option-name { font-weight: 600; }
+  .area-option-tools { grid-column: 1 / -1; }
+  .app-footer {
+    display: flex;
+    justify-content: center;
+    padding: 1rem 0 0.25rem;
+  }
+  .app-footer a { color: #6c757d; text-decoration: underline; }
+  .app-footer a:hover,
+  .app-footer a:focus-visible { color: #0b5c72; }
+  .reservation-gantt {
+    border: 1px solid #dee2e6;
+    border-radius: 0.375rem;
+    padding: 0.5rem 0.6rem;
+    background: #fff;
+  }
+  .conflict-alert { font-weight: 600; }
+  .gantt-row > td { padding: 0.35rem 0.5rem 0.6rem; background: #fff; }
+  .reservation-row.gantt-highlight > td { background-color: #e7f5fa; }
   .tutorial-link,
   .history-link { display: inline-flex; color: #0b5c72; }
   .tutorial-link:hover,
@@ -2469,8 +2858,7 @@
   }
   .status-label { font-weight: 600; }
   .red-tagged { opacity: 0.65; }
-  .red-tagged .flex-grow-1,
-  .red-tagged a { filter: grayscale(1); }
+  .red-tagged .flex-grow-1 { filter: grayscale(1); }
   .cal-event {
     border: 0;
     width: 100%;

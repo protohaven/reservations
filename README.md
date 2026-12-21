@@ -9,6 +9,25 @@ Scheduler-compatible API for `api.protohaven.org`.
 - Tool and area reservations, per-user limits, email reminders/cancellations
 - NocoDB/Airtable-backed in-memory resource cache (refreshed automatically)
 
+## Booking form and timelines
+
+The booking form picks tools from one filterable list. Each row carries the
+tool's photo, colour state and `Status Message`, with the checkbox in the row
+(tutorial and maintenance-history links live in the photo lightbox and the
+Tools tab instead). Every area is listed at the bottom of the same menu: typing
+an area name narrows the menu to it, and clicking it ticks all of that area's
+reservable tools.
+
+Below the date/time fields, a slim Gantt-style timeline plots the existing
+reservations of the selected tools against vertical start and end anchors for
+the reservation being created or edited. Hovering a bar names its tool (and
+owner and times). Bars that overlap the new reservation are called out and
+block submission until the time or tool selection changes.
+
+The Reservations list reuses the same timeline below each day's section header,
+with a current-time anchor on today's entry. Hovering a bar, a row label or an
+anchor highlights the matching reservation rows in the list below.
+
 ## Run with Docker
 
 Start the shared Protohaven NocoDB stack first:
@@ -97,9 +116,10 @@ into the resource cache. A tool that loses its reservable flag is removed from
 the cache on the next refresh, and each tool's status is mirrored as its
 red/green/yellow colour state. The booking form shows the tool's
 `Status Message` field (`airtable/fields/tools/status_message`) instead of the
-colour, falling back to the colour-state wording when it is blank. The tool
-tutorial link in the form comes from the tools table's `Docs` field
-(`airtable/fields/tools/tutorial`). The admin
+colour, falling back to the colour-state wording when it is blank. Tool
+tutorial (`Docs`) links come from `airtable/fields/tools/tutorial` and, like
+maintenance history links, appear in the tool photo lightbox and the Tools tab
+rather than on the booking form's picker rows. The admin
 Resources tab is read-only: it links
 to `airtable/tools_url` (`AIRTABLE_TOOLS_URL`, derived from `airtable/base_id`
 and `airtable/tables/tools`, falling back to `https://airtable.com/`) for
