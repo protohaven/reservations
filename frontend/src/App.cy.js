@@ -23,6 +23,12 @@ function futureDay(offset) {
   return Math.min(now.getDate() + offset, lastDay);
 }
 
+function dateOffset(date, days) {
+  const shifted = new Date(date);
+  shifted.setDate(shifted.getDate() + days);
+  return shifted;
+}
+
 function relativeIso(dayOffset, hour, minute = 0) {
   const date = new Date();
   date.setDate(date.getDate() + dayOffset);
@@ -610,6 +616,147 @@ describe('reservations app', () => {
     });
 
     cy.viewport(1280, 720);
+  });
+
+  it('validates the end time as soon as the reservation times change', () => {
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
+    cy.get('.modal .range-error').should('not.exist');
+
+    cy.get('#form-start').invoke('val', '13:00').trigger('input');
+    cy.get('#form-end').invoke('val', '11:00').trigger('input');
+    cy.get('.modal .range-error')
+      .should('be.visible')
+      .and('have.text', 'End time must be after start time');
+    cy.get('#form-end').should('have.class', 'is-invalid');
+
+    // Equal start and end times are rejected too.
+    cy.get('#form-end').invoke('val', '13:00').trigger('input');
+    cy.get('.modal .range-error').should('contain', 'End time must be after start time');
+
+    // Fixing the time clears the message immediately.
+    cy.get('#form-end').invoke('val', '15:00').trigger('input');
+    cy.get('.modal .range-error').should('not.exist');
+    cy.get('#form-end').should('not.have.class', 'is-invalid');
+  });
+
+  it('validates a multi-day end date on change while editing', () => {
+    mountApp({ hash: 'list' });
+    cy.contains('tbody tr', 'Table Saw').find('td').first().click();
+    cy.contains('.modal-title', 'Edit reservation').should('be.visible');
+
+    cy.get('#form-multiday').should('not.be.checked');
+    cy.get('#form-end-date').should('not.exist');
+    cy.get('#form-multiday').check();
+    cy.get('#form-end-date').should('be.visible');
+
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    cy.get('#form-end-date').invoke('val', localKey(dateOffset(tomorrow, -1))).trigger('input');
+    cy.get('.modal .range-error')
+      .should('be.visible')
+      .and('have.text', 'End date must be on or after the start date');
+
+    // Moving the start date past the end date pulls the end date along.
+    cy.get('#form-date').invoke('val', localKey(dateOffset(tomorrow, 1))).trigger('change');
+    cy.get('.modal .range-error').should('not.exist');
+    cy.get('#form-end-date').should('have.value', localKey(dateOffset(tomorrow, 1)));
+  });
+
+  it('creates a multi-day reservation from the end date field', () => {
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
+    cy.get('#form-multiday').check();
+
+    const first = new Date();
+    first.setDate(first.getDate() + 1);
+    const startKey = localKey(first);
+    const endKey = localKey(dateOffset(first, 2));
+    cy.get('#form-date').invoke('val', startKey).trigger('change');
+    cy.get('#form-end-date').invoke('val', endKey).trigger('input');
+    cy.get('input[type="checkbox"][value="1"]').scrollIntoView().check();
+    cy.contains('.modal button.more-toggle', 'More').scrollIntoView().click();
+    cy.get('#form-start').invoke('val', '10:00').trigger('input');
+    cy.get('#form-end').invoke('val', '12:00').trigger('input');
+    cy.intercept('POST', '**/api/reservations', {
+      body: { reservations: [reservationFixture({ referenceNumber: 'MD1' })] }
+    }).as('createMulti');
+
+    cy.contains('.modal button', 'Create reservation').click();
+    cy.wait('@createMulti').then((interception) => {
+      expect(interception.request.body.startDateTime).to.equal(`${startKey}T10:00:00`);
+      expect(interception.request.body.endDateTime).to.equal(`${endKey}T12:00:00`);
+    });
+  });
+
+  it('selects a multi-day interval with two clicks in the date picker', () => {
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
+    cy.get('#form-multiday').check();
+
+    const base = new Date();
+    base.setDate(base.getDate() + 1);
+    const month = base.getMonth();
+    const year = base.getFullYear();
+    const startKey = localKey(new Date(year, month, 5));
+    const midKey = localKey(new Date(year, month, 6));
+    const endKey = localKey(new Date(year, month, 8));
+
+    cy.contains('.picker-hint', 'Pick the first day, then the last day')
+      .scrollIntoView()
+      .should('be.visible');
+    cy.get(`.date-picker .picker-day[aria-label="${startKey}"]`).click();
+    cy.get('#form-date').should('have.value', startKey);
+    cy.contains('.picker-hint', 'Now pick the last day').scrollIntoView().should('be.visible');
+
+    cy.get(`.date-picker .picker-day[aria-label="${endKey}"]`).click();
+    cy.get('#form-date').should('have.value', startKey);
+    cy.get('#form-end-date').should('have.value', endKey);
+    cy.get(`.date-picker .picker-day[aria-label="${startKey}"]`).should('have.class', 'selected');
+    cy.get(`.date-picker .picker-day[aria-label="${endKey}"]`).should('have.class', 'selected');
+    cy.get(`.date-picker .picker-day[aria-label="${midKey}"]`).should('have.class', 'in-range');
+    cy.contains('.picker-hint', 'Pick the first day, then the last day')
+      .scrollIntoView()
+      .should('be.visible');
+
+    // A backwards interval (later day clicked first) is normalised.
+    cy.get(`.date-picker .picker-day[aria-label="${endKey}"]`).click();
+    cy.get(`.date-picker .picker-day[aria-label="${startKey}"]`).click();
+    cy.get('#form-date').should('have.value', startKey);
+    cy.get('#form-end-date').should('have.value', endKey);
+
+    // Unchecking multi-day drops back to a single day.
+    cy.get('#form-multiday').uncheck();
+    cy.get('#form-end-date').should('not.exist');
+    cy.get('#form-date').should('have.value', startKey);
+  });
+
+  it('opens a larger tool photo when a thumbnail is clicked', () => {
+    cy.intercept('GET', '**/tool-images/*.png', { body: tinyPng() });
+    mountApp({ hash: 'calendar', resources: resourcesWithImages });
+    openNewReservationModal();
+    cy.get('input[type="checkbox"][value="1"]').scrollIntoView().check();
+
+    cy.contains('.selected-tool', 'Table Saw')
+      .find('button.selected-tool-thumb')
+      .should('have.attr', 'aria-label', 'View Table Saw photo')
+      .click();
+    cy.get('.photo-lightbox').should('be.visible');
+    cy.get('.photo-lightbox-image')
+      .should('have.attr', 'src')
+      .and('contain', 'table-saw.png');
+    cy.contains('.photo-lightbox-name', 'Table Saw').should('be.visible');
+
+    // Escape closes only the lightbox; the reservation form stays open.
+    cy.get('body').type('{esc}');
+    cy.get('.photo-lightbox').should('not.exist');
+    cy.contains('.modal-title', 'New reservation').should('be.visible');
+
+    // Clicking outside the photo closes it too.
+    cy.contains('.selected-tool', 'Table Saw').find('button.selected-tool-thumb').click();
+    cy.get('.photo-lightbox').should('be.visible');
+    cy.get('.photo-lightbox').click('topLeft');
+    cy.get('.photo-lightbox').should('not.exist');
   });
 
   it('shows the tool Status Message instead of the colour in the add/edit modal', () => {
@@ -1279,6 +1426,45 @@ describe('reservations app', () => {
     });
     cy.get('.calendar-grid:not(.day-head) .day-cell').first().then(($cell) => {
       expect($cell[0].getBoundingClientRect().width).to.be.at.least(70);
+    });
+
+    cy.viewport(1280, 720);
+  });
+
+  it('stacks each reservation field on its own row on phones', () => {
+    cy.viewport(375, 667);
+    mountApp({ hash: 'list' });
+
+    cy.get('tbody tr.reservation-row').should('have.length.at.least', 2);
+    cy.get('tbody tr.reservation-row')
+      .first()
+      .then(($row) => {
+        const row = $row[0].getBoundingClientRect();
+        const cells = [...$row[0].querySelectorAll('td')].map((td) =>
+          td.getBoundingClientRect()
+        );
+        expect(cells).to.have.length(4);
+        // Every field is on its own line, full width, never beside its neighbour.
+        for (let i = 1; i < cells.length; i += 1) {
+          expect(cells[i].top).to.be.at.least(cells[i - 1].bottom - 1);
+        }
+        for (const cell of cells) {
+          expect(cell.width).to.be.closeTo(row.width, 2);
+        }
+      });
+
+    // Reservations are separated by a horizontal rule.
+    cy.get('tbody tr.reservation-row')
+      .first()
+      .should(($row) => {
+        const style = window.getComputedStyle($row[0]);
+        expect(style.borderBottomStyle).to.equal('solid');
+        expect(parseFloat(style.borderBottomWidth)).to.be.greaterThan(0);
+      });
+
+    cy.document().then((doc) => {
+      const root = doc.scrollingElement;
+      expect(root.scrollWidth).to.be.at.most(root.clientWidth + 1);
     });
 
     cy.viewport(1280, 720);

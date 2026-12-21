@@ -33,6 +33,8 @@
   let showMore = false;
   // The reservation form lives in a modal rather than its own tab.
   let showFormModal = false;
+  // Enlarged tool photo shown over the form when a thumbnail is clicked.
+  let lightbox = null;
 
   // The reservations list is an agenda that starts at `listAnchor` (today by
   // default) and runs forward, so past reservations are hidden unless the
@@ -48,6 +50,8 @@
   let pickerYear = new Date().getFullYear();
   let pickerMonth = new Date().getMonth();
   let pickerSyncedDate = '';
+  // First day clicked in the multi-day picker, waiting for the second click.
+  let pickerRangeAnchor = '';
 
   let form = defaultForm();
   let devLogin = { email: '', name: '', roles: 'Admin' };
@@ -59,6 +63,8 @@
       area: '',
       resourceIds: [],
       date: isoDate(d),
+      endDate: isoDate(d),
+      multiDay: false,
       start: '10:00',
       end: '12:00',
       title: '',
@@ -119,6 +125,18 @@
     return remainder ? `${hours}h ${remainder}m` : `${hours}h`;
   }
 
+  // Multi-day reservations need the end date beside the end time; single-day
+  // ones stay as a plain time range.
+  function fmtEndStamp(startValue, endValue) {
+    if (!endValue) return '';
+    const time = fmtTime(endValue);
+    if (!startValue) return time;
+    const end = new Date(endValue);
+    if (isNaN(end)) return time;
+    if (isoDate(new Date(startValue)) === isoDate(end)) return time;
+    return `${end.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${time}`;
+  }
+
   function displayResourceName(resource) {
     const name = String(resource?.name || resource?.resourceId || '');
     const area = String(resource?.area || '');
@@ -147,17 +165,36 @@
     return `${hours.toFixed(1)}h`;
   }
 
-  function businessHoursBetween(date, start, end) {
+  // Business hours covered by a reservation, counting every day it spans.
+  function businessHoursBetween(date, start, end, endDate) {
     if (!date || !start || !end) return 0;
+    const lastDate = endDate || date;
+    if (lastDate < date) return 0;
     const businessHours = config?.businessHours || { start: 10, end: 22 };
-    const startMinutes = timeToHours(start) * 60;
-    const endMinutes = timeToHours(end) * 60;
-    if (endMinutes <= startMinutes) return 0;
     const openMinutes = Number(businessHours.start) * 60;
     const closeMinutes = Number(businessHours.end) * 60;
-    const overlapStart = Math.max(startMinutes, openMinutes);
-    const overlapEnd = Math.min(endMinutes, closeMinutes);
-    return Math.max(0, (overlapEnd - overlapStart) / 60);
+    let total = 0;
+    for (let key = date; key <= lastDate; key = shiftIsoDate(key, 1)) {
+      const dayStart = key === date ? timeToHours(start) * 60 : 0;
+      const dayEnd = key === lastDate ? timeToHours(end) * 60 : 24 * 60;
+      const overlapStart = Math.max(dayStart, openMinutes);
+      const overlapEnd = Math.min(dayEnd, closeMinutes);
+      if (overlapEnd > overlapStart) total += (overlapEnd - overlapStart) / 60;
+    }
+    return total;
+  }
+
+  // Live validation for the date/time fields. Empty string means valid.
+  function reservationRangeError(f) {
+    if (!f.date || !f.start || !f.end) return '';
+    const endDate = f.multiDay ? f.endDate || f.date : f.date;
+    if (f.multiDay && f.endDate && f.endDate < f.date) {
+      return 'End date must be on or after the start date';
+    }
+    if (endDate === f.date && f.end <= f.start) {
+      return 'End time must be after start time';
+    }
+    return '';
   }
 
   function statusName(resource) {
@@ -300,10 +337,56 @@
     pickerMonth = next.getMonth();
   }
 
+  // Ordered [start, end] of the interval shown in the date picker. Takes its
+  // inputs as arguments so Svelte tracks them in the reactive assignment.
+  function pickerRange(date, endDate, multiDay) {
+    const start = date || '';
+    if (!multiDay) return { start, end: start };
+    const end = endDate || start;
+    if (start && end < start) return { start: end, end: start };
+    if (!start) return { start: '', end };
+    return { start, end };
+  }
+
+  // Single-day: one click picks the date. Multi-day: the first click starts a
+  // new interval and the second click sets its last day.
   function pickDate(key) {
     if (!key) return;
-    pickerSyncedDate = key;
-    form.date = key;
+    if (!form.multiDay) {
+      pickerSyncedDate = key;
+      form.date = key;
+      form.endDate = key;
+      pickerRangeAnchor = '';
+      return;
+    }
+    if (!pickerRangeAnchor) {
+      pickerRangeAnchor = key;
+      pickerSyncedDate = key;
+      form.date = key;
+      form.endDate = key;
+      return;
+    }
+    const [start, end] =
+      key < pickerRangeAnchor ? [key, pickerRangeAnchor] : [pickerRangeAnchor, key];
+    pickerRangeAnchor = '';
+    pickerSyncedDate = start;
+    form.date = start;
+    form.endDate = end;
+  }
+
+  function toggleMultiDay(checked) {
+    form.multiDay = checked;
+    pickerRangeAnchor = '';
+    form.endDate = checked && form.endDate >= form.date ? form.endDate : form.date;
+  }
+
+  // Keep the end date from lagging behind the start date when it is edited.
+  function syncStartDate(value) {
+    if (value) form.date = value;
+    pickerRangeAnchor = '';
+    if (!form.multiDay || !form.endDate || form.endDate < form.date) {
+      form.endDate = form.date;
+    }
   }
 
   function monthStart() {
@@ -488,6 +571,8 @@
     }
   }
   $: pickerDays = buildCalendar(pickerYear, pickerMonth, []);
+  // Kept reactive so the highlighted interval follows the form's dates.
+  $: pickerInterval = pickerRange(form.date, form.endDate, form.multiDay);
   $: todayKey = isoDate(new Date());
   $: visibleReservations = areaFilter.length
     ? reservations.filter((r) => areaFilter.includes(reservationArea(r)))
@@ -528,7 +613,13 @@
   $: filteredSelectableResources = sortToolsByStatus(
     selectableResources.filter((r) => matchesToolFilter(r, toolFilter))
   );
-  $: pendingBusinessHours = businessHoursBetween(form.date, form.start, form.end);
+  $: pendingBusinessHours = businessHoursBetween(
+    form.date,
+    form.start,
+    form.end,
+    form.multiDay ? form.endDate : form.date
+  );
+  $: rangeError = reservationRangeError(form);
 
   const TABS = ['calendar', 'list', 'resources'];
 
@@ -703,8 +794,13 @@
 
   function openNewReservation(dateKey) {
     editingRefs = [];
+    lightbox = null;
     form = defaultForm();
-    if (dateKey) form.date = dateKey;
+    if (dateKey) {
+      form.date = dateKey;
+      form.endDate = dateKey;
+    }
+    pickerRangeAnchor = '';
     toolFilter = '';
     showMore = false;
     error = '';
@@ -715,8 +811,10 @@
 
   function closeFormModal() {
     showFormModal = false;
+    lightbox = null;
     editingRefs = [];
     form = defaultForm();
+    pickerRangeAnchor = '';
     toolFilter = '';
     showMore = false;
     error = '';
@@ -844,16 +942,18 @@
     error = '';
     message = '';
     warning = '';
-    if (!form.date || !form.start || !form.end) {
+    if (!form.date || !form.start || !form.end || (form.multiDay && !form.endDate)) {
       error = 'Date and times are required';
       return;
     }
-    const startDateTime = `${form.date}T${form.start}:00`;
-    const endDateTime = `${form.date}T${form.end}:00`;
-    if (endDateTime <= startDateTime) {
-      error = 'End time must be after start time';
+    const rangeProblem = reservationRangeError(form);
+    if (rangeProblem) {
+      error = rangeProblem;
       return;
     }
+    const startDateTime = `${form.date}T${form.start}:00`;
+    const endDate = form.multiDay ? form.endDate : form.date;
+    const endDateTime = `${endDate}T${form.end}:00`;
     const isEditing = editing;
     if (!form.area && (!form.resourceIds || form.resourceIds.length === 0)) {
       error = 'Select an area or at least one tool';
@@ -888,7 +988,9 @@
         ? 'Reservation updated'
         : `Reservation created (${data.reservations.length} resource(s))`;
       editingRefs = [];
+      lightbox = null;
       form = defaultForm();
+      pickerRangeAnchor = '';
       toolFilter = '';
       showMore = false;
       showFormModal = false;
@@ -920,6 +1022,7 @@
       error = e.message;
     }
     editingRefs = [];
+    lightbox = null;
     form = defaultForm();
     toolFilter = '';
     showMore = false;
@@ -940,13 +1043,19 @@
   }
 
   function editReservation(reservation) {
+    lightbox = null;
     const group = reservationsForEdit(reservation);
     const primary = group[0] || reservation;
     editingRefs = group.map((r) => r.referenceNumber).filter(Boolean);
+    const startDate = isoDate(new Date(primary.startDate));
+    const endDate = isoDate(new Date(primary.endDate));
+    pickerRangeAnchor = '';
     form = {
       area: '',
       resourceIds: group.map((r) => String(r.resourceId || '')),
-      date: isoDate(new Date(primary.startDate)),
+      date: startDate,
+      endDate,
+      multiDay: endDate !== startDate,
       start: timeValue(primary.startDate),
       end: timeValue(primary.endDate),
       title: primary.title || '',
@@ -960,10 +1069,25 @@
     showFormModal = true;
   }
 
+  function openLightbox(resource) {
+    const url = String(resource?.imageUrl || '').trim();
+    if (!url) return;
+    lightbox = { name: resource?.name || 'Tool', url };
+  }
+
+  function closeLightbox() {
+    lightbox = null;
+  }
+
   function handleKeydown(event) {
     if (event.key === 'Escape') {
-      if (areaMenuOpen) areaMenuOpen = false;
-      if (showFormModal) closeFormModal();
+      if (lightbox) {
+        lightbox = null;
+      } else if (areaMenuOpen) {
+        areaMenuOpen = false;
+      } else if (showFormModal) {
+        closeFormModal();
+      }
     }
   }
 
@@ -1167,7 +1291,7 @@
           <p class="text-muted">No reservations from {fmtDayHeading(listAnchor)} onward.</p>
         {:else}
           <div class="table-responsive">
-            <table class="table table-hover align-middle" aria-label="Reservations">
+            <table class="table table-hover align-middle reservations-table" aria-label="Reservations">
               <tbody>
                 {#each listDaySections as group (group.key)}
                   <tr class="date-row" class:today={group.key === todayKey} data-day={group.key}>
@@ -1183,7 +1307,7 @@
                   {/if}
                   {#each group.clusters as cluster (cluster.key)}
                     <tr class="reservation-row" class:mine={clusterBelongsToMe(cluster)} class:other-user={!clusterBelongsToMe(cluster)} class:focused={clusterHasFocus(cluster)} data-reservation-ref={clusterFocusRef(cluster)} role="button" tabindex="0" on:click={() => editReservation(cluster.reservations[0])} on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}>
-                      <td>{fmtTime(cluster.startDate)} – {fmtTime(cluster.endDate)}</td>
+                      <td>{fmtTime(cluster.startDate)} – {fmtEndStamp(cluster.startDate, cluster.endDate)}</td>
                       <td>{fmtDuration(cluster.startDate, cluster.endDate)}</td>
                       <td>
                         {#each cluster.reservations as reservation, index (reservation.referenceNumber || index)}
@@ -1225,6 +1349,11 @@
                   <strong class="small">{pickerLabel()}</strong>
                   <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="Next month" on:click={() => shiftPickerMonth(1)}>›</button>
                 </div>
+                {#if form.multiDay}
+                  <p class="form-text mb-2 picker-hint">
+                    {pickerRangeAnchor ? 'Now pick the last day' : 'Pick the first day, then the last day'}
+                  </p>
+                {/if}
                 <div class="picker-grid">
                   {#each ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as d}
                     <div class="day-name">{d}</div>
@@ -1237,9 +1366,10 @@
                       class="picker-day"
                       class:outside={!cell.inMonth}
                       class:today={cell.today}
-                      class:selected={cell.key === form.date}
+                      class:selected={cell.key === pickerInterval.start || cell.key === pickerInterval.end}
+                      class:in-range={Boolean(pickerInterval.start) && cell.key > pickerInterval.start && cell.key < pickerInterval.end}
                       aria-label={cell.key}
-                      aria-pressed={cell.key === form.date}
+                      aria-pressed={cell.key === pickerInterval.start || cell.key === pickerInterval.end}
                       on:click={() => pickDate(cell.key)}
                     >{cell.date.getDate()}</button>
                   {/each}
@@ -1249,19 +1379,45 @@
             <div class="col-12 col-lg-7">
               <div class="vstack gap-3">
                 <div>
-                  <label class="form-label" for="form-date">Date <span class="text-danger" aria-hidden="true">*</span></label>
-                  <input id="form-date" class="form-control" type="date" bind:value={form.date} />
+                  <label class="form-label" for="form-date">{form.multiDay ? 'Start date' : 'Date'} <span class="text-danger" aria-hidden="true">*</span></label>
+                  <input id="form-date" class="form-control" type="date" bind:value={form.date} on:change={(e) => syncStartDate(e.currentTarget.value)} />
                 </div>
+                <div class="form-check">
+                  <input
+                    id="form-multiday"
+                    class="form-check-input"
+                    type="checkbox"
+                    checked={form.multiDay}
+                    on:change={(e) => toggleMultiDay(e.currentTarget.checked)}
+                  />
+                  <label class="form-check-label" for="form-multiday">Multi-day reservation</label>
+                </div>
+                {#if form.multiDay}
+                  <div>
+                    <label class="form-label" for="form-end-date">End date <span class="text-danger" aria-hidden="true">*</span></label>
+                    <input
+                      id="form-end-date"
+                      class="form-control"
+                      class:is-invalid={rangeError}
+                      type="date"
+                      bind:value={form.endDate}
+                      on:change={() => (pickerRangeAnchor = '')}
+                    />
+                  </div>
+                {/if}
                 <div class="row g-3">
                   <div class="col">
                     <label class="form-label" for="form-start">Start <span class="text-danger" aria-hidden="true">*</span></label>
-                    <input id="form-start" class="form-control" type="time" bind:value={form.start} />
+                    <input id="form-start" class="form-control" class:is-invalid={rangeError} type="time" bind:value={form.start} />
                   </div>
                   <div class="col">
                     <label class="form-label" for="form-end">End <span class="text-danger" aria-hidden="true">*</span></label>
-                    <input id="form-end" class="form-control" type="time" bind:value={form.end} />
+                    <input id="form-end" class="form-control" class:is-invalid={rangeError} type="time" bind:value={form.end} />
                   </div>
                 </div>
+                {#if rangeError}
+                  <div class="text-danger small range-error" role="alert">{rangeError}</div>
+                {/if}
               </div>
             </div>
           </div>
@@ -1283,7 +1439,15 @@
                   <li class="selected-tool">
                     <span class="selected-tool-name">
                       {#if r.imageUrl}
-                        <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                        <button
+                          type="button"
+                          class="selected-tool-thumb"
+                          title={`View ${r.name} photo`}
+                          aria-label={`View ${r.name} photo`}
+                          on:click|stopPropagation={() => openLightbox(r)}
+                        >
+                          <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                        </button>
                       {/if}
                       <span>
                         <strong>{r.name}</strong>
@@ -1335,7 +1499,15 @@
                   <li class="selected-tool">
                     <span class="selected-tool-name">
                       {#if r.imageUrl}
-                        <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                        <button
+                          type="button"
+                          class="selected-tool-thumb"
+                          title={`View ${r.name} photo`}
+                          aria-label={`View ${r.name} photo`}
+                          on:click|stopPropagation={() => openLightbox(r)}
+                        >
+                          <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                        </button>
                       {/if}
                       <span>
                         <strong>{r.name}</strong>
@@ -1419,6 +1591,23 @@
               </div>
               <p class="form-text text-danger mb-0 required-note"><span aria-hidden="true">*</span> indicates required fields</p>
             </div>
+          </div>
+        </div>
+      </div>
+    {/if}
+    {#if lightbox}
+      <div
+        class="photo-lightbox"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${lightbox.name} photo`}
+        on:click={closeLightbox}
+      >
+        <div class="photo-lightbox-panel" on:click|stopPropagation>
+          <img class="photo-lightbox-image" src={lightbox.url} alt={lightbox.name} />
+          <div class="d-flex align-items-center justify-content-between gap-3 mt-2">
+            <strong class="photo-lightbox-name">{lightbox.name}</strong>
+            <button type="button" class="btn btn-sm btn-light" on:click={closeLightbox}>Close</button>
           </div>
         </div>
       </div>
@@ -1533,6 +1722,19 @@
     padding: 0.5rem;
   }
   .selected-tool-name { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
+  .selected-tool-thumb {
+    border: 0;
+    padding: 0;
+    background: none;
+    line-height: 0;
+    border-radius: 0.25rem;
+    cursor: zoom-in;
+    flex: none;
+  }
+  .selected-tool-thumb:focus-visible {
+    outline: 2px solid #0b5c72;
+    outline-offset: 2px;
+  }
   .selected-tool-image {
     width: 48px;
     height: 48px;
@@ -1540,6 +1742,27 @@
     border-radius: 0.25rem;
     flex: none;
   }
+  .photo-lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 1090;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    background: rgba(0, 0, 0, 0.75);
+  }
+  .photo-lightbox-panel { max-width: min(720px, 100%); }
+  .photo-lightbox-image {
+    display: block;
+    max-width: 100%;
+    max-height: 75vh;
+    margin: 0 auto;
+    object-fit: contain;
+    background: #fff;
+    border-radius: 0.375rem;
+  }
+  .photo-lightbox-name { color: #fff; }
   .selected-tool-status { text-align: center; color: #6c757d; font-size: 0.85rem; }
   .selected-tool-action { justify-self: end; }
   .tutorial-link { display: inline-flex; color: #0b5c72; }
@@ -1596,6 +1819,12 @@
     color: #fff;
   }
   .picker-day.selected.outside { color: #fff; }
+  .picker-day.in-range {
+    background: #cfe9f2;
+    color: #063a4a;
+  }
+  .picker-day.in-range.outside { color: #063a4a; }
+  .picker-hint { font-size: 0.75rem; }
   .reservation-row { cursor: pointer; }
   .reservation-row.mine > td { background-color: #eef8fc; }
   .reservation-row.mine > td:first-child {
@@ -1722,6 +1951,40 @@
     .selected-tool {
       grid-template-columns: minmax(0, 1fr) auto;
       row-gap: 0.35rem;
+    }
+    /* Reservations list: stack every field of a booking on its own row
+       instead of squishing four columns across the screen, and rule one
+       booking off from the next. */
+    .table.reservations-table,
+    .reservations-table tbody,
+    .reservations-table tr,
+    .reservations-table th,
+    .reservations-table td {
+      display: block;
+      width: 100%;
+    }
+    .reservations-table td {
+      border: 0;
+      padding: 0.15rem 0.5rem;
+      white-space: normal;
+    }
+    .reservations-table tr.reservation-row {
+      padding: 0.45rem 0;
+      border-bottom: 1px solid #ced4da;
+    }
+    .reservations-table tr.reservation-row > td:first-child {
+      box-shadow: none;
+      font-weight: 600;
+    }
+    .reservations-table tr.reservation-row.mine {
+      box-shadow: inset 3px 0 0 var(--bs-primary, #68c8e1);
+    }
+    .reservations-table tr.reservation-row:last-child {
+      border-bottom: 0;
+    }
+    .reservations-table .date-row th {
+      padding: 0.4rem 0.5rem;
+      margin-top: 0.5rem;
     }
     .selected-tool-status { grid-column: 1 / -1; grid-row: 2; text-align: left; }
     .resource-sort { width: 100%; }
