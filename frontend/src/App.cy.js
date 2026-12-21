@@ -134,6 +134,22 @@ function reservationFixture(overrides) {
   };
 }
 
+function resourcesWithImages() {
+  const images = {
+    1: 'https://cdn.example.test/tool-images/table-saw.png',
+    2: 'https://cdn.example.test/tool-images/planer.png'
+  };
+  return resourcesFixture().map((r) =>
+    images[r.resourceId] ? { ...r, imageUrl: images[r.resourceId] } : r
+  );
+}
+
+function tinyPng() {
+  const base64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+  return Cypress.Buffer.from(base64, 'base64');
+}
+
 function reservationFixtures() {
   const start = localIso(futureDay(1), 10, 0);
   const end = localIso(futureDay(1), 12, 0);
@@ -179,7 +195,13 @@ function setHash(hash) {
   });
 }
 
-function mountApp({ loggedIn = true, admin = true, hash = 'calendar', reservations = reservationFixtures } = {}) {
+function mountApp({
+  loggedIn = true,
+  admin = true,
+  hash = 'calendar',
+  reservations = reservationFixtures,
+  resources = resourcesFixture
+} = {}) {
   cy.intercept('GET', '**/api/config', {
     body: {
       appName: 'Protohaven Reservations',
@@ -196,9 +218,7 @@ function mountApp({ loggedIn = true, admin = true, hash = 'calendar', reservatio
       admin
     }
   }).as('me');
-  cy.intercept('GET', '**/api/resources', { body: { resources: resourcesFixture() } }).as(
-    'resources'
-  );
+  cy.intercept('GET', '**/api/resources', { body: { resources: resources() } }).as('resources');
   cy.intercept('GET', '**/api/areas', { body: { areas: areasFixture() } }).as('areas');
   cy.intercept('GET', '**/api/reservations*', {
     body: { reservations: reservations() }
@@ -411,6 +431,38 @@ describe('reservations app', () => {
     });
   });
 
+  it('preloads tool images as soon as resources load', () => {
+    cy.intercept('GET', '**/tool-images/*.png', { body: tinyPng() }).as('toolImage');
+    mountApp({ hash: 'calendar', resources: resourcesWithImages });
+
+    cy.wait('@toolImage');
+    cy.wait('@toolImage');
+    cy.get('@toolImage.all').should('have.length', 2);
+  });
+
+  it('keeps each selected tool preview attached to its own tool', () => {
+    cy.intercept('GET', '**/tool-images/*.png', { body: tinyPng() });
+    mountApp({ hash: 'new', resources: resourcesWithImages });
+
+    // Pick the later tool first so the next selection inserts ahead of it.
+    cy.get('input[type="checkbox"][value="2"]').check();
+    cy.contains('figure', 'Planer')
+      .find('img')
+      .then(($img) => {
+        const planerImage = $img[0];
+        cy.get('input[type="checkbox"][value="1"]').check();
+        cy.contains('figure', 'Planer')
+          .find('img')
+          .should(($next) => {
+            expect($next[0]).to.equal(planerImage);
+          });
+        cy.contains('figure', 'Table Saw')
+          .find('img')
+          .should('have.attr', 'src')
+          .and('contain', 'table-saw.png');
+      });
+  });
+
   it('shows tool colour status in the resources tab', () => {
     mountApp({ hash: 'admin' });
 
@@ -418,6 +470,21 @@ describe('reservations app', () => {
     cy.contains('tbody tr', 'Band Saw').find('.status-dot').should('have.class', 'dot-yellow');
     cy.contains('tbody tr', 'Band Saw').contains('.status-label', 'Yellow');
     cy.contains('tbody tr', 'Old Mill').contains('.status-label', 'Red');
+  });
+
+  it('sorts the resources tab alphabetically by default and by tool state on demand', () => {
+    mountApp({ hash: 'admin' });
+
+    const toolNames = ($cells) => [...$cells].map((cell) => cell.textContent.trim());
+    cy.get('table tbody tr td:first-child').should(($cells) => {
+      expect(toolNames($cells)).to.deep.equal(['Band Saw', 'Old Mill', 'Planer', 'Table Saw']);
+    });
+
+    cy.get('#resource-sort').select('state').should('have.value', 'state');
+    cy.get('table tbody tr td:first-child').should(($cells) => {
+      // Red, then Yellow, then Green, alphabetically within each state.
+      expect(toolNames($cells)).to.deep.equal(['Old Mill', 'Band Saw', 'Planer', 'Table Saw']);
+    });
   });
 
   it('links to Airtable instead of toggling tools in the resources tab', () => {

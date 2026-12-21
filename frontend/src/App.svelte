@@ -16,6 +16,7 @@
   let editOrigin = 'calendar';
 
   let resources = [];
+  let resourceSort = 'name';
   let areas = [];
   let reservations = [];
   let allReservations = false;
@@ -237,6 +238,26 @@
     });
   }
 
+  function sortToolsByName(items) {
+    return [...items].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  }
+
+  // Resources tab state order: broken tools first, then degraded, then usable.
+  const RESOURCE_STATE_ORDER = ['red', 'yellow', 'green'];
+
+  function resourceStateRank(resource) {
+    const rank = RESOURCE_STATE_ORDER.indexOf(statusName(resource).toLowerCase());
+    return rank === -1 ? RESOURCE_STATE_ORDER.length : rank;
+  }
+
+  function sortResourcesByState(items) {
+    return [...items].sort((a, b) => {
+      const diff = resourceStateRank(a) - resourceStateRank(b);
+      if (diff !== 0) return diff;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+  }
+
   function monthLabel() {
     return new Date(viewYear, viewMonth, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
   }
@@ -364,6 +385,8 @@
     return cells;
   }
 
+  $: sortedResources =
+    resourceSort === 'state' ? sortResourcesByState(resources) : sortToolsByName(resources);
   $: todayKey = isoDate(new Date());
   $: calendarCells = buildCalendar(viewYear, viewMonth, reservations);
   $: clusteredReservations = clusterReservations(reservations);
@@ -461,9 +484,25 @@
     limitSummary = data.limits || null;
   }
 
+  const preloadedToolImages = new Set();
+
+  // Warm the browser cache for tool photos so selecting a tool never has to
+  // wait on the network (and never flashes a previously selected tool).
+  function preloadToolImages(items) {
+    if (typeof Image === 'undefined') return;
+    for (const resource of items) {
+      const url = String(resource?.imageUrl || '').trim();
+      if (!url || preloadedToolImages.has(url)) continue;
+      preloadedToolImages.add(url);
+      const img = new Image();
+      img.src = url;
+    }
+  }
+
   async function loadResources() {
     const data = await api.get('/api/resources');
     resources = data.resources || [];
+    preloadToolImages(resources);
   }
 
   async function loadAreas() {
@@ -933,13 +972,15 @@
                 </div>
               </div>
               {#if selectedEditResource?.imageUrl}
-                <div class="d-flex align-items-center gap-3 p-2 mt-2 border rounded bg-light">
-                  <img class="rounded" style="width: 72px; height: 72px; object-fit: cover;" src={selectedEditResource.imageUrl} alt={selectedEditResource.name} />
-                  <div>
-                    <strong>{selectedEditResource.name}</strong>
-                    <div class="text-muted">{selectedEditResource.area || ''}</div>
+                {#key selectedEditResource.resourceId}
+                  <div class="d-flex align-items-center gap-3 p-2 mt-2 border rounded bg-light">
+                    <img class="rounded" style="width: 72px; height: 72px; object-fit: cover;" src={selectedEditResource.imageUrl} alt={selectedEditResource.name} />
+                    <div>
+                      <strong>{selectedEditResource.name}</strong>
+                      <div class="text-muted">{selectedEditResource.area || ''}</div>
+                    </div>
                   </div>
-                </div>
+                {/key}
               {/if}
             </div>
           {:else}
@@ -955,7 +996,7 @@
                 <p class="text-muted mt-2 mb-0">This will create reservations for {selectedAreaResources.length} reservable tool(s): {selectedAreaResources.map(r => r.name).join(', ')}</p>
                 {#if selectedAreaResources.some((r) => r.imageUrl)}
                   <div class="d-flex flex-wrap gap-2 mt-2">
-                    {#each selectedAreaResources.filter((r) => r.imageUrl) as r}
+                    {#each selectedAreaResources.filter((r) => r.imageUrl) as r (r.resourceId)}
                       <figure class="card p-2 mb-0" style="width: 110px;">
                         <img class="card-img-top rounded" style="height: 74px; object-fit: cover;" src={r.imageUrl} alt={r.name} />
                         <figcaption class="small text-muted">{r.name}</figcaption>
@@ -991,7 +1032,7 @@
                 <p class="text-muted mt-2 mb-0">{selectedResources.length} tool(s) selected: {selectedResources.map(r => r.name).join(', ')}</p>
                 {#if selectedResources.some((r) => r.imageUrl)}
                   <div class="d-flex flex-wrap gap-2 mt-2">
-                    {#each selectedResources.filter((r) => r.imageUrl) as r}
+                    {#each selectedResources.filter((r) => r.imageUrl) as r (r.resourceId)}
                       <figure class="card p-2 mb-0" style="width: 110px;">
                         <img class="card-img-top rounded" style="height: 74px; object-fit: cover;" src={r.imageUrl} alt={r.name} />
                         <figcaption class="small text-muted">{r.name}</figcaption>
@@ -1065,7 +1106,14 @@
       <section class="card shadow-sm p-3">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
           <h2 class="h4 mb-0">Resources</h2>
-          <span class="text-muted">{resources.length} resource(s)</span>
+          <div class="d-flex align-items-center gap-3">
+            <label class="form-label mb-0 small" for="resource-sort">Sort by</label>
+            <select id="resource-sort" class="form-select form-select-sm resource-sort" bind:value={resourceSort}>
+              <option value="name">Name (A–Z)</option>
+              <option value="state">Tool state</option>
+            </select>
+            <span class="text-muted">{resources.length} resource(s)</span>
+          </div>
         </div>
         <p class="text-muted small mb-3">
           Tool availability is managed in Airtable.
@@ -1082,7 +1130,7 @@
               </tr>
             </thead>
             <tbody>
-              {#each resources as r}
+              {#each sortedResources as r}
                 <tr>
                   <td>{r.name}</td>
                   <td>{r.area || ''}</td>
@@ -1104,6 +1152,7 @@
 {/if}
 
 <style>
+  .resource-sort { width: 10rem; }
   .reservation-row { cursor: pointer; }
   .reservation-row.focused { background-color: #fff3cd; }
   .list-date-input { width: 11rem; }
