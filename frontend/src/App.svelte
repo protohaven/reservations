@@ -325,9 +325,6 @@
   }
 
   // --- Reservation timelines (Gantt) -------------------------------------
-  const GANTT_MINUTE = 60000;
-  const GANTT_HOUR = 60 * GANTT_MINUTE;
-
   // Start/end of a reservation as epoch milliseconds, or null when unusable.
   function reservationMs(reservation) {
     const start = new Date(reservation?.startDate).getTime();
@@ -395,30 +392,26 @@
     return bars;
   }
 
-  // The modal's timeline shows the reservation being edited plus a quarter of
-  // it either side, widened to take in any booking that lands in that padding
-  // and trimmed back to opening hours. A booking that sits outside opening
-  // hours keeps its own window, so the thing being edited is never cut off.
-  function ganttWindowFor(range, bars, hours) {
+  // The modal's timeline spans the whole of the reservation's first and last
+  // days during opening hours: from opening time on the start day to closing
+  // time on the end day. That leaves the empty space around the booking in
+  // view instead of cropping the chart tightly to it. A booking that reaches
+  // outside opening hours widens the window rather than being cut off.
+  function ganttWindowFor(range, startKey, endKey, hours) {
     if (!range) return null;
-    const span = Math.max(range.end - range.start, GANTT_MINUTE);
-    const pad = Math.max(30 * GANTT_MINUTE, span * 0.25);
-    let start = range.start - pad;
-    let end = range.end + pad;
-    for (const bar of bars || []) {
-      if (bar.end > start && bar.start < end) {
-        start = Math.min(start, bar.start);
-        end = Math.max(end, bar.end);
-      }
-    }
-    start = Math.floor(start / GANTT_HOUR) * GANTT_HOUR;
-    end = Math.ceil(end / GANTT_HOUR) * GANTT_HOUR;
-    if (end - start < 2 * GANTT_HOUR) end = start + 2 * GANTT_HOUR;
-    const openStart = easternWallToMs(isoDate(new Date(range.start)), hourKey(hours.start));
-    const closeEnd = easternWallToMs(isoDate(new Date(range.end)), hourKey(hours.end));
+    let start = range.start;
+    let end = range.end;
+    const openStart = easternWallToMs(
+      startKey || isoDate(new Date(range.start)),
+      hourKey(hours.start)
+    );
+    const closeEnd = easternWallToMs(
+      endKey || isoDate(new Date(range.end)),
+      hourKey(hours.end)
+    );
     if (closeEnd > openStart) {
-      start = Math.max(start, Math.min(openStart, range.start));
-      end = Math.min(end, Math.max(closeEnd, range.end));
+      start = Math.min(start, openStart);
+      end = Math.max(end, closeEnd);
     }
     return { start, end };
   }
@@ -1098,6 +1091,16 @@
   $: filteredSelectableResources = sortToolsByStatus(
     resources.filter((r) => matchesToolFilter(r, toolFilter))
   );
+  // Tools already ticked in the modal's picker gather at the top of the list,
+  // in their usual order, so a multi-tool selection stays in view while the
+  // rest of the list scrolls below it.
+  $: pickerResources = (() => {
+    const chosen = new Set(selectedResourceIds);
+    return [
+      ...filteredSelectableResources.filter((r) => chosen.has(String(r.resourceId))),
+      ...filteredSelectableResources.filter((r) => !chosen.has(String(r.resourceId)))
+    ];
+  })();
   $: areaOptions = areaOptionsFor(areas, toolFilter, selectedResourceIds);
 
   // --- Reservation modal timeline ----------------------------------------
@@ -1165,7 +1168,12 @@
     editingRefs,
     formRange
   );
-  $: modalGanttWindow = ganttWindowFor(formRange, modalGanttBars, timelineWindow);
+  $: modalGanttWindow = ganttWindowFor(
+    formRange,
+    form.date,
+    form.multiDay ? form.endDate || form.date : form.date,
+    timelineWindow
+  );
   $: modalGanttAnchors = formRange
     ? [
         {
@@ -1180,12 +1188,17 @@
   $: modalConflicts = modalGanttBars.filter((bar) => bar.conflict);
   $: hasConflict = modalConflicts.length > 0;
   $: showModalGantt = Boolean(modalGanttRows.length && modalGanttWindow);
-  $: pendingBusinessHours = businessHoursBetween(
-    form.date,
-    form.start,
-    form.end,
-    form.multiDay ? form.endDate : form.date
-  );
+  // Every tool on the booking counts towards the weekly limits on its own — the
+  // backend stores one record per tool and sums their business hours — so the
+  // pending total is the window's business hours times the tools ticked.
+  // Nothing ticked yet still shows the window on its own.
+  $: pendingBusinessHours =
+    businessHoursBetween(
+      form.date,
+      form.start,
+      form.end,
+      form.multiDay ? form.endDate : form.date
+    ) * Math.max(selectedResourceIds.length, 1);
   $: rangeError = reservationRangeError(form);
 
   const TABS = ['calendar', 'list', 'resources'];
@@ -1483,6 +1496,11 @@
     } else {
       form.resourceIds = current.filter((value) => value !== id);
     }
+  }
+
+  // The Clear link under the picker unticks every tool at once.
+  function clearToolSelection() {
+    form.resourceIds = [];
   }
 
   // Clicking an area at the bottom of the picker ticks every reservable tool
@@ -2223,7 +2241,7 @@
             </div>
           {/if}
           <div>
-            <label class="form-label" for="form-tool">Tools <span class="text-danger" aria-hidden="true">*</span></label>
+            <label class="form-label" for="form-tool">Tools and Areas (areas shown at bottom) <span class="text-danger" aria-hidden="true">*</span></label>
             <div class="tool-picker border rounded p-2">
               <input
                 id="form-tool"
@@ -2236,9 +2254,11 @@
               />
               <div class="tool-picker-scroll">
                 <ul class="selected-tools tool-picker-list list-unstyled mb-0">
-                  {#each filteredSelectableResources as r (r.resourceId)}
+                  {#each pickerResources as r (r.resourceId)}
                     {@const statusId = Number(r.statusId)}
                     {@const checked = selectedResourceIds.includes(String(r.resourceId))}
+                    {@const tutorialUrl = tutorialLink(r)}
+                    {@const historyUrl = historyLink(r)}
                     <li
                       class="selected-tool tool-option"
                       class:selected={checked}
@@ -2255,17 +2275,6 @@
                             disabled={statusId !== 1 && !checked}
                             on:change={(e) => toggleToolSelection(r, e.currentTarget.checked)}
                           />
-                          {#if r.imageUrl}
-                            <button
-                              type="button"
-                              class="selected-tool-thumb"
-                              title={`View ${r.name} photo`}
-                              aria-label={`View ${r.name} photo`}
-                              on:click|preventDefault|stopPropagation={() => openLightbox(r)}
-                            >
-                              <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
-                            </button>
-                          {/if}
                           <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
                           <span class="selected-tool-label">
                             <strong>{r.name}</strong>
@@ -2274,10 +2283,47 @@
                         </span>
                         <span class="selected-tool-status">{statusText(r)}</span>
                       </label>
+                      <span class="selected-tool-actions">
+                        {#if tutorialUrl}
+                          <a
+                            class="tutorial-link"
+                            href={tutorialUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={`${r.name} tutorial`}
+                            aria-label={`${r.name} tutorial`}
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
+                          </a>
+                        {/if}
+                        {#if historyUrl}
+                          <a
+                            class="history-link"
+                            href={historyUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={`${r.name} maintenance history`}
+                            aria-label={`${r.name} maintenance history`}
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"/><path d="M12 7v5l3 2"/></svg>
+                          </a>
+                        {/if}
+                        {#if r.imageUrl}
+                          <button
+                            type="button"
+                            class="selected-tool-thumb"
+                            title={`View ${r.name} photo`}
+                            aria-label={`View ${r.name} photo`}
+                            on:click={() => openLightbox(r)}
+                          >
+                            <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                          </button>
+                        {/if}
+                      </span>
                     </li>
                   {/each}
                 </ul>
-                {#if !filteredSelectableResources.length}
+                {#if !pickerResources.length}
                   <p class="text-muted small mb-0">No tools match this filter.</p>
                 {/if}
                 {#if areaOptions.length}
@@ -2306,7 +2352,16 @@
               </div>
             </div>
             <div class="form-text">Select one or more green/yellow tools. Red-tagged tools are not reservable.</div>
-            <p class="text-muted mt-2 mb-0 selected-count">{selectedResources.length} tool(s) selected</p>
+            <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-2">
+              <p class="text-muted mb-0 selected-count">{selectedResources.length} tool(s) selected</p>
+              {#if selectedResources.length}
+                <button
+                  type="button"
+                  class="btn btn-link btn-sm p-0 clear-tools"
+                  on:click={clearToolSelection}
+                >Clear</button>
+              {/if}
+            </div>
           </div>
           <div class="d-flex align-items-center">
             <button
@@ -2682,6 +2737,10 @@
     flex-direction: column;
     gap: 0.25rem;
     min-width: 0;
+    /* Checkbox, both gaps and the status dot: the width of the icons ahead of
+       the text, so the status below can indent to line up with the tool name
+       instead of with the checkbox. */
+    --text-indent: calc(1rem + 0.6rem + 0.7rem + 0.6rem);
   }
   .selected-tool-name { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
   .selected-tool-label { min-width: 0; overflow-wrap: anywhere; }
@@ -2742,11 +2801,26 @@
     border-color: #fff;
   }
   .selected-tool-status {
+    padding-left: var(--text-indent);
     color: #6c757d;
     font-size: 0.85rem;
     line-height: 1.3;
     overflow-wrap: anywhere;
   }
+  /* Tutorial, maintenance history and photo for a picker row, clustered at the
+     right edge of the row, clear of the checkbox and its label. */
+  .selected-tool-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    justify-self: end;
+  }
+  .clear-tools {
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .clear-tools:hover,
+  .clear-tools:focus-visible { text-decoration: underline; }
   .tool-picker-scroll { max-height: 22rem; overflow-y: auto; }
   .tool-picker-list { display: flex; flex-direction: column; gap: 0.35rem; }
   .tool-option { padding: 0.4rem 0.5rem; }

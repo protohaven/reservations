@@ -338,7 +338,8 @@ function mountApp({
   search = '',
   reservations = reservationFixtures,
   resources = resourcesFixture,
-  areas = areasFixture
+  areas = areasFixture,
+  limits = limitsFixture
 } = {}) {
   cy.intercept('GET', '**/api/config', {
     body: {
@@ -361,7 +362,7 @@ function mountApp({
   cy.intercept('GET', '**/api/reservations*', {
     body: { reservations: reservations() }
   }).as('reservations');
-  cy.intercept('GET', '**/api/limits', { body: { limits: limitsFixture() } }).as('limits');
+  cy.intercept('GET', '**/api/limits', { body: { limits: limits() } }).as('limits');
 
   setHash(hash, search);
   cy.mount(App);
@@ -785,7 +786,7 @@ describe('reservations app', () => {
     cy.get('.tool-option').should('have.length', 4);
   });
 
-  it('shows every tool as a rich, checkable row without doc or history icons', () => {
+  it('shows every tool as a rich, checkable row with tutorial and history icons', () => {
     cy.viewport(1280, 900);
     mountApp({ hash: 'calendar' });
     openNewReservationModal();
@@ -819,11 +820,38 @@ describe('reservations app', () => {
     cy.get('.tool-option.selected').should('have.length', 3);
     cy.contains('p.selected-count', '3 tool(s) selected').should('exist');
 
-    // The picker rows stay free of tutorial and maintenance history icons;
-    // those live in the photo lightbox and the Tools tab.
-    cy.get('.modal .tool-option a').should('not.exist');
-    cy.get('.modal .tool-option a.tutorial-link').should('not.exist');
-    cy.get('.modal .tool-option a.history-link').should('not.exist');
+    // Ticked tools gather at the top of the list, keeping their usual order.
+    cy.get('.tool-option').then(($rows) => {
+      const names = [...$rows].map((row) => row.querySelector('strong').textContent.trim());
+      expect(names).to.deep.equal(['Band Saw', 'Planer', 'Table Saw', 'Old Mill']);
+    });
+
+    // Unticking sends the tool back down into the unselected group.
+    cy.contains('.tool-option', 'Band Saw').find('input[type="checkbox"]').uncheck();
+    cy.get('.tool-option').then(($rows) => {
+      const names = [...$rows].map((row) => row.querySelector('strong').textContent.trim());
+      expect(names).to.deep.equal(['Planer', 'Table Saw', 'Band Saw', 'Old Mill']);
+    });
+    cy.contains('.tool-option', 'Band Saw').find('input[type="checkbox"]').check();
+
+    // The picker rows carry the tool's tutorial and maintenance history icons,
+    // each only where the tool actually has that link.
+    cy.contains('.tool-option', 'Table Saw')
+      .find('a.tutorial-link')
+      .should('have.attr', 'href', 'https://learn.example.org/table-saw')
+      .and('have.attr', 'target', '_blank')
+      .and('have.attr', 'aria-label', 'Table Saw tutorial');
+    cy.contains('.tool-option', 'Table Saw').find('a.history-link').should('not.exist');
+    cy.contains('.tool-option', 'Band Saw')
+      .find('a.history-link')
+      .should('have.attr', 'href', 'https://example.com/history/band-saw')
+      .and('have.attr', 'aria-label', 'Band Saw maintenance history');
+    cy.contains('.tool-option', 'Band Saw').find('a.tutorial-link').should('exist');
+    cy.contains('.tool-option', 'Planer').find('a').should('not.exist');
+    cy.contains('.tool-option', 'Old Mill').find('a.tutorial-link').should('not.exist');
+    cy.contains('.tool-option', 'Old Mill')
+      .find('a.history-link')
+      .should('have.attr', 'href', 'https://example.com/history/old-mill');
 
     cy.contains('.tool-option', 'Table Saw').then(($row) => {
       const row = $row[0].getBoundingClientRect();
@@ -959,6 +987,15 @@ describe('reservations app', () => {
     openNewReservationModal();
     cy.get('input[type="checkbox"][value="1"]').scrollIntoView().check();
 
+    // The photo sits at the right edge of its row, past the tool's name.
+    cy.contains('.selected-tool', 'Table Saw').then(($row) => {
+      const row = $row[0].getBoundingClientRect();
+      const thumb = $row.find('button.selected-tool-thumb')[0].getBoundingClientRect();
+      const name = $row.find('.selected-tool-name')[0].getBoundingClientRect();
+      expect(thumb.left).to.be.at.least(name.right - 1);
+      expect(thumb.right).to.be.closeTo(row.right, 12);
+    });
+
     cy.contains('.selected-tool', 'Table Saw')
       .find('button.selected-tool-thumb')
       .should('have.attr', 'aria-label', 'View Table Saw photo')
@@ -1065,6 +1102,10 @@ describe('reservations app', () => {
       expect(box.top).to.be.greaterThan(name.bottom - 1);
       expect(box.right).to.be.at.most(row.right);
       expect(box.width).to.be.at.most(row.width);
+      // It lines up with the tool name rather than with the checkbox.
+      const label = $row.find('.selected-tool-label')[0].getBoundingClientRect();
+      const indent = parseFloat($row[0].ownerDocument.defaultView.getComputedStyle(status[0]).paddingLeft);
+      expect(box.left + indent).to.be.closeTo(label.left, 1);
     });
 
     cy.viewport(1280, 720);
@@ -1222,9 +1263,16 @@ describe('reservations app', () => {
       .find('a.status-link')
       .should('have.attr', 'href', 'https://example.com/history/old-mill');
 
-    // The picker's rows carry no doc/history icons at all, malformed or not.
+    // The picker rows apply the same guard: the malformed history URL never
+    // becomes a link, while the tool's real tutorial link still shows.
     openNewReservationModal();
-    cy.get('.modal .tool-option a').should('not.exist');
+    cy.contains('.tool-option', 'Band Saw').find('a.history-link').should('not.exist');
+    cy.contains('.tool-option', 'Band Saw')
+      .find('a.tutorial-link')
+      .should('have.attr', 'href', 'https://learn.example.org/band-saw');
+    cy.contains('.tool-option', 'Old Mill')
+      .find('a.history-link')
+      .should('have.attr', 'href', 'https://example.com/history/old-mill');
     cy.get('.modal a[href^="/"]').should('not.exist');
   });
 
@@ -1832,7 +1880,9 @@ describe('reservations app', () => {
     openNewReservationModal();
 
     // The date/time block leads the modal, so the tool picker sits below the fold.
-    cy.contains('label', 'Tools').scrollIntoView().should('contain', '*');
+    cy.contains('label', 'Tools and Areas (areas shown at bottom)')
+      .scrollIntoView()
+      .should('contain', '*');
     // The old standalone Area select box is gone.
     cy.get('#form-area').should('not.exist');
 
@@ -1859,6 +1909,59 @@ describe('reservations app', () => {
       .and('contain', '38.5h')
       .and('contain', 'This reservation')
       .and('contain', '2.0h');
+  });
+
+  it('clears every ticked tool with the Clear link under the picker', () => {
+    cy.viewport(1280, 900);
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
+
+    // Nothing ticked yet, so there is nothing to clear.
+    cy.get('.modal button.clear-tools').should('not.exist');
+
+    cy.get('input[type="checkbox"][value="1"]').scrollIntoView().check();
+    cy.get('input[type="checkbox"][value="2"]').check();
+    cy.contains('p.selected-count', '2 tool(s) selected').should('exist');
+    cy.get('[data-gantt="modal"]').should('be.visible');
+
+    cy.get('.modal button.clear-tools').scrollIntoView().should('have.text', 'Clear').click();
+    cy.get('.modal input[type="checkbox"]:checked').should('not.exist');
+    cy.contains('p.selected-count', '0 tool(s) selected').should('exist');
+    // With no tools ticked there is no timeline to plot and no Clear to offer.
+    cy.get('[data-gantt="modal"]').should('not.exist');
+    cy.get('.modal button.clear-tools').should('not.exist');
+
+    cy.viewport(1280, 720);
+  });
+
+  it('counts every ticked tool towards the pending reservation hours', () => {
+    // Only 5h of the weekly budget is left, so three 2h tools blow past it.
+    mountApp({
+      hash: 'calendar',
+      limits: () => ({ ...limitsFixture(), usedHoursThisWeek: 35, remainingHoursThisWeek: 5 })
+    });
+    openNewReservationModal();
+    cy.contains('button', 'More').click();
+
+    const pending = () => cy.get('.reservation-stats > div:last-child');
+
+    // The default window is 10:00-12:00; nothing ticked yet shows it alone.
+    pending()
+      .should('contain', 'This reservation')
+      .find('strong')
+      .should('have.text', '2.0h')
+      .and('not.have.class', 'text-danger');
+
+    // Each tool adds its own hours to the weekly budget.
+    cy.get('input[type="checkbox"][value="1"]').scrollIntoView().check();
+    pending().find('strong').should('have.text', '2.0h').and('not.have.class', 'text-danger');
+    cy.get('input[type="checkbox"][value="2"]').check();
+    pending().find('strong').should('have.text', '4.0h').and('not.have.class', 'text-danger');
+
+    cy.get('input[type="checkbox"][value="3"]').check();
+    pending().find('strong').should('have.text', '6.0h').and('have.class', 'text-danger');
+
+    cy.viewport(1280, 720);
   });
 
   it('selects a whole area from the bottom of the menu and warns for outside business hours', () => {
@@ -2370,11 +2473,16 @@ describe('reservations app', () => {
     cy.get('[data-gantt="modal"] .gantt').then(($gantt) => expectGanttRowsAligned($gantt));
     cy.get('[data-gantt="modal"] [data-gantt-row="1"] .gantt-bar').should('have.length', 1);
     cy.get('[data-gantt="modal"] [data-gantt-row="2"]').should('not.exist');
-    // The 10:00-12:00 booking's window starts at opening time, not at 09:30.
+    // The 10:00-12:00 booking's window is the whole opening day, so the chart
+    // starts at 10 AM and runs to closing time.
     cy.get('[data-gantt="modal"] .gantt-tick')
       .first()
       .invoke('text')
-      .should('match', /^10:?00?\s?AM$/);
+      .should('match', /^10(:00)?\s?AM$/);
+    cy.get('[data-gantt="modal"] .gantt-tick').then(($ticks) => {
+      const labels = [...$ticks].map((tick) => tick.textContent.trim());
+      expect(labels).to.deep.equal(['10 AM', '12 PM', '2 PM', '4 PM', '6 PM', '8 PM', '10 PM']);
+    });
 
     // Start and end anchors line up with the shaded band of the new booking.
     cy.get('[data-gantt="modal"] [data-gantt-anchor="start"]').should('be.visible');
@@ -2398,6 +2506,58 @@ describe('reservations app', () => {
         Math.round(bar.getBoundingClientRect().top)
       );
       expect(new Set(tops).size).to.equal(2);
+    });
+
+    cy.viewport(1280, 720);
+  });
+
+  it('spans the modal timeline from opening on the start day to closing on the end day', () => {
+    cy.viewport(1280, 900);
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
+    cy.get('input[type="checkbox"][value="1"]').scrollIntoView().check();
+
+    // An evening booking keeps its true place in the day instead of the chart
+    // cropping itself to the booking.
+    cy.get('#form-start').invoke('val', '18:00').trigger('input');
+    cy.get('#form-end').invoke('val', '20:00').trigger('input');
+    cy.get('[data-gantt="modal"] .gantt-axis .gantt-track').then(($track) => {
+      const track = $track[0].getBoundingClientRect();
+      cy.get('[data-gantt="modal"] .gantt-selection').then(($band) => {
+        const band = $band[0].getBoundingClientRect();
+        // 18:00-20:00 is the last third of the 10 AM-10 PM window.
+        expect(((band.left - track.left) / track.width) * 100).to.be.closeTo((8 / 12) * 100, 1.5);
+        expect((band.width / track.width) * 100).to.be.closeTo((2 / 12) * 100, 1.5);
+      });
+    });
+
+    // A two day booking runs from opening on the first day to closing on the
+    // second, with every tick naming its day so the hours do not repeat blindly.
+    // A June booking keeps the span clear of any daylight-saving switch.
+    cy.get('#form-multiday').check();
+    const startKey = '2027-06-15';
+    const endKey = '2027-06-16';
+    cy.get('#form-date').invoke('val', startKey).trigger('change');
+    cy.get('#form-end-date').invoke('val', endKey).trigger('input');
+    const tick = (key, hour) => {
+      const { year, month, day } = keyParts(key);
+      return new Intl.DateTimeFormat(LOCALE, {
+        timeZone: TIME_ZONE,
+        weekday: 'short',
+        hour: 'numeric'
+      }).format(new Date(easternIso(year, month, day, hour)));
+    };
+    cy.get('[data-gantt="modal"] .gantt-tick').then(($ticks) => {
+      const labels = [...$ticks].map((t) => t.textContent.trim());
+      expect(labels).to.deep.equal([
+        tick(startKey, 10),
+        tick(startKey, 16),
+        tick(startKey, 22),
+        tick(endKey, 4),
+        tick(endKey, 10),
+        tick(endKey, 16),
+        tick(endKey, 22)
+      ]);
     });
 
     cy.viewport(1280, 720);
