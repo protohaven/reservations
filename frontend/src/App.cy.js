@@ -987,13 +987,16 @@ describe('reservations app', () => {
     openNewReservationModal();
     cy.get('input[type="checkbox"][value="1"]').scrollIntoView().check();
 
-    // The photo sits at the right edge of its row, past the tool's name.
+    // The photo sits to the left of the row's link buttons, which stay pinned
+    // to the right edge of the row, past the tool's name.
     cy.contains('.selected-tool', 'Table Saw').then(($row) => {
       const row = $row[0].getBoundingClientRect();
       const thumb = $row.find('button.selected-tool-thumb')[0].getBoundingClientRect();
       const name = $row.find('.selected-tool-name')[0].getBoundingClientRect();
+      const tutorial = $row.find('a.tutorial-link')[0].getBoundingClientRect();
       expect(thumb.left).to.be.at.least(name.right - 1);
-      expect(thumb.right).to.be.closeTo(row.right, 12);
+      expect(thumb.right).to.be.at.most(tutorial.left + 1);
+      expect(tutorial.right).to.be.closeTo(row.right, 12);
     });
 
     cy.contains('.selected-tool', 'Table Saw')
