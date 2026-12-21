@@ -19,7 +19,6 @@
   let resourceSort = 'name';
   let areas = [];
   let reservations = [];
-  let allReservations = false;
   let limitSummary = null;
   // Title, description and the limits/usage summary stay tucked away behind
   // the "More" chevron so the booking form stays compact.
@@ -564,10 +563,9 @@
   async function loadReservations() {
     const params = new URLSearchParams();
     const range = reservationWindow();
-    // The calendar always shows every reservation and mutes other members'
-    // bookings; only the list view has an opt-in "show all" toggle.
-    const showAll = tab === 'calendar' ? true : allReservations;
-    params.set('mine', showAll ? '0' : '1');
+    // Both the calendar and the list show every reservation; other members'
+    // bookings are styled differently rather than filtered out.
+    params.set('mine', '0');
     params.set('start', range.start);
     params.set('end', range.end);
     const data = await api.get(`/api/reservations?${params.toString()}`);
@@ -930,12 +928,7 @@
             <button class="btn btn-sm btn-outline-secondary" aria-label="Next day" on:click={() => shiftListAnchor(1)}>Next ›</button>
             <button class="btn btn-sm btn-outline-primary" on:click={jumpToToday}>Today</button>
           </div>
-          {#if admin}
-            <div class="form-check mb-0">
-              <input class="form-check-input" type="checkbox" id="show-all-list" bind:checked={allReservations} on:change={loadReservations} />
-              <label class="form-check-label" for="show-all-list">Show all reservations</label>
-            </div>
-          {/if}
+          <button class="btn btn-primary" on:click={() => setTab('new')}>New Reservation</button>
         </div>
         {#if listDaySections.length === 0}
           <p class="text-muted">No reservations from {fmtDayHeading(listAnchor)} onward.</p>
@@ -966,7 +959,7 @@
                     </tr>
                   {/if}
                   {#each group.clusters as cluster (cluster.key)}
-                    <tr class="reservation-row" class:focused={clusterHasFocus(cluster)} data-reservation-ref={clusterFocusRef(cluster)} role="button" tabindex="0" on:click={() => editReservation(cluster.reservations[0])} on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}>
+                    <tr class="reservation-row" class:mine={clusterBelongsToMe(cluster)} class:other-user={!clusterBelongsToMe(cluster)} class:focused={clusterHasFocus(cluster)} data-reservation-ref={clusterFocusRef(cluster)} role="button" tabindex="0" on:click={() => editReservation(cluster.reservations[0])} on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}>
                       <td>{fmtTime(cluster.startDate)} – {fmtTime(cluster.endDate)}</td>
                       <td>{fmtDuration(cluster.startDate, cluster.endDate)}</td>
                       <td>{cluster.resourceNames.join(', ')}</td>
@@ -1285,7 +1278,12 @@
   }
   .picker-day.selected.outside { color: #fff; }
   .reservation-row { cursor: pointer; }
-  .reservation-row.focused { background-color: #fff3cd; }
+  .reservation-row.mine > td { background-color: #eef8fc; }
+  .reservation-row.mine > td:first-child {
+    box-shadow: inset 3px 0 0 var(--bs-primary, #68c8e1);
+  }
+  .reservation-row.other-user > td { color: #6c757d; }
+  .reservation-row.focused > td { background-color: #fff3cd; }
   .list-date-input { width: 11rem; }
   .date-row th {
     background: #f8f9fa;

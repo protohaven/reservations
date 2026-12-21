@@ -326,6 +326,40 @@ describe('reservations app', () => {
     cy.get('input[type="date"]').should('have.value', isoKeyForOffset(0));
   });
 
+  it('lists every reservation with the current user\'s own rows highlighted', () => {
+    mountApp({ hash: 'list' });
+
+    cy.get('#show-all-list').should('not.exist');
+    cy.contains('label', 'Show all reservations').should('not.exist');
+
+    cy.contains('tr.reservation-row', 'Table Saw')
+      .should('have.class', 'mine')
+      .and('not.have.class', 'other-user')
+      .find('td')
+      .first()
+      .invoke('css', 'background-color')
+      .should('not.equal', 'rgba(0, 0, 0, 0)');
+    cy.contains('tr.reservation-row', 'Grace Hopper')
+      .should('have.class', 'other-user')
+      .and('not.have.class', 'mine');
+
+    cy.intercept('GET', '**/api/reservations*', {
+      body: { reservations: reservationFixtures() }
+    }).as('listReload');
+    cy.contains('button', 'Today').click();
+    cy.wait('@listReload').then((interception) => {
+      const params = new URL(interception.request.url).searchParams;
+      expect(params.get('mine')).to.equal('0');
+    });
+
+    // The old show-all checkbox spot is now a primary New Reservation shortcut.
+    cy.contains('button.btn-primary', 'New Reservation')
+      .should('be.visible')
+      .click();
+    cy.location('hash').should('eq', '#new');
+    cy.contains('h2', 'New reservation').should('be.visible');
+  });
+
   it('names placeholder-titled reservations after the reserved tool or area', () => {
     mountApp({
       hash: 'list',
