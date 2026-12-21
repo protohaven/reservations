@@ -25,6 +25,12 @@ from .resource_cache import cache as resource_cache
 UTC = timezone.utc
 log = logging.getLogger("booked_sync")
 
+# Booked reservation payloads usually carry only a userId, so the owner's name
+# is looked up from Booked's user list. The map is cached between sync runs;
+# refreshing it is best-effort so a missing permission never breaks the sync.
+USER_REFRESH_SECONDS = 6 * 60 * 60
+_user_cache: dict[str, Any] = {"names": {}, "refreshed_at": None}
+
 
 def sync_enabled() -> bool:
     """Return whether polling from an external Booked API is configured."""
@@ -102,6 +108,82 @@ def fetch_booked_reservations(
         if start and window_start <= start <= window_end:
             filtered.append(item)
     return filtered
+
+
+def _users_url() -> str:
+    base = sync_base_url()
+    if not base:
+        raise RuntimeError("booked/sync/base_url is not configured")
+    return urljoin(base.rstrip("/") + "/", "Users/")
+
+
+def fetch_booked_users() -> list[dict[str, Any]]:
+    """Fetch every user from the configured Booked API."""
+    url = _users_url()
+    resp = requests.get(url, headers=_headers(), timeout=30)
+    resp.raise_for_status()
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise RuntimeError(f"Booked API did not return JSON from {url}") from exc
+    raw = payload.get("users") if isinstance(payload, dict) else None
+    if not isinstance(raw, list):
+        raise RuntimeError("Booked API response did not include a users list")
+    return raw
+
+
+def _full_name(user: dict[str, Any]) -> str:
+    """Join a Booked user's first and last name, or "" when both are blank."""
+    return " ".join(
+        part
+        for part in (
+            str(user.get("firstName") or "").strip(),
+            str(user.get("lastName") or "").strip(),
+        )
+        if part
+    )
+
+
+def _display_name(user: dict[str, Any]) -> str:
+    """Best human-readable name for a Booked user record."""
+    full = _full_name(user)
+    if full:
+        return full
+    for key in ("userName", "username", "name", "emailAddress", "email"):
+        value = str(user.get(key) or "").strip()
+        if value:
+            # A bare email address reads better as its local part.
+            return value.split("@", 1)[0] if "@" in value else value
+    return ""
+
+
+def refresh_user_names(force: bool = False) -> dict[str, str]:
+    """Refresh the Booked user id -> name map, keeping stale names on failure."""
+    now = datetime.now(UTC)
+    refreshed_at = _user_cache["refreshed_at"]
+    if (
+        not force
+        and _user_cache["names"]
+        and refreshed_at
+        and (now - refreshed_at).total_seconds() < USER_REFRESH_SECONDS
+    ):
+        return _user_cache["names"]
+    try:
+        users = fetch_booked_users()
+    except Exception as exc:  # pylint: disable=broad-except
+        log.warning("Could not refresh Booked user names: %s", exc)
+        return _user_cache["names"]
+    names: dict[str, str] = {}
+    for user in users:
+        if not isinstance(user, dict):
+            continue
+        user_id = str(user.get("id") or user.get("userId") or "").strip()
+        name = _display_name(user)
+        if user_id and name:
+            names[user_id] = name
+    _user_cache["names"] = names
+    _user_cache["refreshed_at"] = now
+    return names
 
 
 def _attr_value(attrs: Any, attr_id: int) -> str:
@@ -193,7 +275,10 @@ def normalize_reservation(data: dict[str, Any]) -> dict[str, Any] | None:
     name = (
         data.get("userName")
         or user.get("name")
-        or (str(email).split("@", 1)[0] if email else f"User {user_id}")
+        or _full_name(user)
+        or _user_cache["names"].get(str(user_id), "")
+        or (str(email).split("@", 1)[0] if email else "")
+        or f"User {user_id}"
     )
     roles = data.get("userRoles") or user.get("roles") or []
 
@@ -233,6 +318,10 @@ def sync_reservations(now: datetime | None = None) -> dict[str, Any]:
     window_end = now + timedelta(days=lookahead_days)
 
     fetched = fetch_booked_reservations(window_start, window_end)
+    # Imported bookings often carry only an owner id; resolve those to names
+    # from Booked's user list so the UI never has to show "User 81".
+    if any(not (item.get("userName") or item.get("userEmail")) for item in fetched):
+        refresh_user_names()
     keep: set[str] = set()
     upserted = 0
     skipped = 0

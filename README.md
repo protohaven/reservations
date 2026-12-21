@@ -285,7 +285,10 @@ When enabled, the background scheduler polls `Reservations/` from that Booked
 API at startup and roughly every 30 minutes with a small random offset. Imported
 reservations are stamped with `source=booked`, upserted by reference number, and
 stale imported rows in the sync window are removed. Local reservations are never
-modified by the sync.
+modified by the sync. Booked's reservation payloads usually carry only a
+`userId`, so the sync also reads `Users/` to turn those ids into member names
+(refreshed at most every six hours, and skipped for the run if that lookup
+fails).
 
 ## Airtable resources
 
