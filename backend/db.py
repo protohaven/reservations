@@ -12,14 +12,15 @@ import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 from flask import g
 
 from .config import as_csv, get_config
 
-TZ = timezone(timedelta(hours=-5))  # America/New_York, fixed offset for this app
+TZ = ZoneInfo("America/New_York")
 UTC = timezone.utc
 
 

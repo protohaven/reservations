@@ -1,6 +1,58 @@
 <script>
   import { onMount, tick } from 'svelte';
   import { api } from '$lib/api.js';
+  import ReservationStats from './components/ReservationStats.svelte';
+
+  // Protohaven is in Eastern time; every rendered timestamp is pinned to that
+  // zone instead of the browser's timezone/locale settings.
+  const TIME_ZONE = 'America/New_York';
+  const LOCALE = 'en-US';
+
+  function zonedParts(value) {
+    const date = value instanceof Date ? value : new Date(value);
+    const parts = new Intl.DateTimeFormat(LOCALE, {
+      timeZone: TIME_ZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23'
+    }).formatToParts(date);
+    const result = {};
+    for (const part of parts) {
+      if (part.type !== 'literal') result[part.type] = Number(part.value);
+    }
+    return result;
+  }
+
+  function isoDate(date) {
+    if (isNaN(date)) return '';
+    const { year, month, day } = zonedParts(date);
+    return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+
+  function isoDateParts(key) {
+    const [y, m, d] = String(key || '').split('-').map(Number);
+    return { year: y || 1970, month: (m || 1) - 1, day: d || 1 };
+  }
+
+  function isoKeyFromParts(year, month, day) {
+    const date = new Date(Date.UTC(year, month, day));
+    return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(
+      date.getUTCDate()
+    ).padStart(2, '0')}`;
+  }
+
+  function shiftIsoDate(key, days) {
+    const { year, month, day } = isoDateParts(key || isoDate(new Date()));
+    return isoKeyFromParts(year, month, day + days);
+  }
+
+  function formatZonedTime(date, options) {
+    return new Intl.DateTimeFormat(LOCALE, { timeZone: TIME_ZONE, ...options }).format(date);
+  }
 
   let loading = true;
   let config = null;
@@ -57,6 +109,7 @@
   let toolFilterIds = initialFilters.tools;
   let toolMenuOpen = false;
   let limitSummary = null;
+  let limitsOpen = false;
   // Title, description and the limits/usage summary stay tucked away behind
   // the "More" chevron so the booking form stays compact.
   let showMore = false;
@@ -80,12 +133,13 @@
   let nextReservations = [];
   let nextReservationsRequestId = 0;
 
-  let viewYear = new Date().getFullYear();
-  let viewMonth = new Date().getMonth();
+  const initialEasternParts = zonedParts(new Date());
+  let viewYear = initialEasternParts.year;
+  let viewMonth = initialEasternParts.month - 1;
 
   // Inline date picker shown under the date input on the reservation form.
-  let pickerYear = new Date().getFullYear();
-  let pickerMonth = new Date().getMonth();
+  let pickerYear = initialEasternParts.year;
+  let pickerMonth = initialEasternParts.month - 1;
   let pickerSyncedDate = '';
   // First day clicked in the multi-day picker, waiting for the second click.
   let pickerRangeAnchor = '';
@@ -94,13 +148,12 @@
   let devLogin = { email: '', name: '', roles: 'Admin' };
 
   function defaultForm() {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
+    const tomorrow = shiftIsoDate(isoDate(new Date()), 1);
     return {
       area: '',
       resourceIds: [],
-      date: isoDate(d),
-      endDate: isoDate(d),
+      date: tomorrow,
+      endDate: tomorrow,
       multiDay: false,
       start: '10:00',
       end: '12:00',
@@ -109,45 +162,31 @@
     };
   }
 
-  function isoDate(date) {
-    const y = date.getFullYear();
-    const m = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  }
-
-  function parseIsoDate(key) {
-    const [y, m, d] = String(key || '').split('-').map(Number);
-    return new Date(y || 1970, (m || 1) - 1, d || 1);
-  }
-
-  function shiftIsoDate(key, days) {
-    const date = parseIsoDate(key || isoDate(new Date()));
-    date.setDate(date.getDate() + days);
-    return isoDate(date);
-  }
-
   function timeValue(value) {
     if (!value) return '';
     const d = new Date(value);
     if (isNaN(d)) return '';
-    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const { hour, minute } = zonedParts(d);
+    return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
   }
 
   function fmtTime(value) {
     if (!value) return '';
     const d = new Date(value);
     if (isNaN(d)) return value;
-    return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    return formatZonedTime(d, { hour: 'numeric', minute: '2-digit' });
   }
 
   function fmtDayHeading(key) {
-    const date = parseIsoDate(key);
-    return date.toLocaleDateString(undefined, {
+    const { year, month, day } = isoDateParts(key);
+    // Calendar dates are already local to Protohaven, so format them as UTC
+    // fields to keep them from shifting a day.
+    return new Intl.DateTimeFormat(LOCALE, {
+      timeZone: 'UTC',
       weekday: 'long',
       month: 'long',
       day: 'numeric'
-    });
+    }).format(new Date(Date.UTC(year, month, day)));
   }
 
   function fmtDuration(startValue, endValue) {
@@ -171,7 +210,7 @@
     const end = new Date(endValue);
     if (isNaN(end)) return time;
     if (isoDate(new Date(startValue)) === isoDate(end)) return time;
-    return `${end.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${time}`;
+    return `${formatZonedTime(end, { month: 'short', day: 'numeric' })} ${time}`;
   }
 
   function displayResourceName(resource) {
@@ -405,20 +444,21 @@
   }
 
   function monthLabel(year, month) {
-    return new Date(year, month, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    return new Intl.DateTimeFormat(LOCALE, {
+      timeZone: 'UTC',
+      month: 'long',
+      year: 'numeric'
+    }).format(new Date(Date.UTC(year, month, 1)));
   }
 
   function pickerLabel(year, month) {
-    return new Date(year, month, 1).toLocaleDateString(undefined, {
-      month: 'long',
-      year: 'numeric'
-    });
+    return monthLabel(year, month);
   }
 
   function shiftPickerMonth(delta) {
-    const next = new Date(pickerYear, pickerMonth + delta, 1);
-    pickerYear = next.getFullYear();
-    pickerMonth = next.getMonth();
+    const next = new Date(Date.UTC(pickerYear, pickerMonth + delta, 1));
+    pickerYear = next.getUTCFullYear();
+    pickerMonth = next.getUTCMonth();
   }
 
   // Ordered [start, end] of the interval shown in the date picker. Takes its
@@ -473,12 +513,12 @@
     }
   }
 
-  function monthStart() {
-    return new Date(viewYear, viewMonth, 1);
+  function monthStartKey() {
+    return isoKeyFromParts(viewYear, viewMonth, 1);
   }
 
-  function monthEnd() {
-    return new Date(viewYear, viewMonth + 1, 0, 23, 59, 59);
+  function monthEndKey() {
+    return isoKeyFromParts(viewYear, viewMonth + 1, 0);
   }
 
   function isGenericTitle(title) {
@@ -612,25 +652,29 @@
   }
 
   function buildCalendar(year, month, reservations) {
-    const first = new Date(year, month, 1);
+    // Build the grid out of UTC calendar dates so the browser's timezone can
+    // never push a cell onto the neighbouring day.
+    const first = new Date(Date.UTC(year, month, 1));
     const start = new Date(first);
-    start.setDate(first.getDate() - first.getDay());
+    start.setUTCDate(first.getUTCDate() - first.getUTCDay());
     const byDay = {};
     for (const r of reservations) {
       if (!r.startDate) continue;
       const key = isoDate(new Date(r.startDate));
       (byDay[key] ||= []).push(r);
     }
+    const today = isoDate(new Date());
     const cells = [];
     for (let i = 0; i < 42; i++) {
       const d = new Date(start);
-      d.setDate(start.getDate() + i);
-      const key = isoDate(d);
+      d.setUTCDate(start.getUTCDate() + i);
+      const key = isoKeyFromParts(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
       cells.push({
         date: d,
+        day: d.getUTCDate(),
         key,
-        inMonth: d.getMonth() === month,
-        today: key === isoDate(new Date()),
+        inMonth: d.getUTCMonth() === month,
+        today: key === today,
         reservations: byDay[key] || [],
         clusters: calendarClusterReservations(byDay[key] || [])
       });
@@ -661,8 +705,8 @@
   function formatReservationStart(iso) {
     const date = new Date(iso);
     if (isNaN(date)) return '';
-    const day = date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-    const time = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    const day = formatZonedTime(date, { month: 'short', day: 'numeric' });
+    const time = formatZonedTime(date, { hour: 'numeric', minute: '2-digit' });
     return `${day}, ${time}`;
   }
 
@@ -673,13 +717,12 @@
   }
 
   async function loadNextReservations() {
-    const today = new Date();
-    const end = new Date(today);
-    end.setDate(end.getDate() + NEXT_RESERVATION_WINDOW_DAYS);
+    const today = isoDate(new Date());
+    const end = shiftIsoDate(today, NEXT_RESERVATION_WINDOW_DAYS);
     const params = new URLSearchParams({
       mine: '0',
-      start: `${isoDate(today)}T00:00:00`,
-      end: `${isoDate(end)}T23:59:59`
+      start: `${today}T00:00:00`,
+      end: `${end}T23:59:59`
     });
     const requestId = ++nextReservationsRequestId;
     try {
@@ -746,10 +789,10 @@
   // embedded picker always opens on the selected month.
   $: if (form.date && form.date !== pickerSyncedDate) {
     pickerSyncedDate = form.date;
-    const parsed = parseIsoDate(form.date);
-    if (!isNaN(parsed)) {
-      pickerYear = parsed.getFullYear();
-      pickerMonth = parsed.getMonth();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(form.date)) {
+      const { year, month } = isoDateParts(form.date);
+      pickerYear = year;
+      pickerMonth = month;
     }
   }
   $: pickerDays = buildCalendar(pickerYear, pickerMonth, []);
@@ -909,14 +952,15 @@
 
   function reservationWindow() {
     if (tab === 'list') {
-      const start = parseIsoDate(listAnchor || isoDate(new Date()));
-      const end = new Date(start);
-      end.setDate(end.getDate() + LIST_WINDOW_DAYS);
-      return { start: `${isoDate(start)}T00:00:00`, end: `${isoDate(end)}T23:59:59` };
+      const start = listAnchor || isoDate(new Date());
+      return {
+        start: `${start}T00:00:00`,
+        end: `${shiftIsoDate(start, LIST_WINDOW_DAYS)}T23:59:59`
+      };
     }
     return {
-      start: `${isoDate(monthStart())}T00:00:00`,
-      end: `${isoDate(monthEnd())}T23:59:59`
+      start: `${monthStartKey()}T00:00:00`,
+      end: `${monthEndKey()}T23:59:59`
     };
   }
 
@@ -974,10 +1018,6 @@
       viewYear += 1;
     }
     loadReservations();
-  }
-
-  function selectDate(key) {
-    openNewReservation(key);
   }
 
   function openNewReservation(dateKey) {
@@ -1334,6 +1374,8 @@
         lightbox = null;
       } else if (areaMenuOpen) {
         areaMenuOpen = false;
+      } else if (limitsOpen) {
+        limitsOpen = false;
       } else if (showFormModal) {
         closeFormModal();
       }
@@ -1341,11 +1383,18 @@
   }
 
   function handleWindowClick(event) {
-    if (!areaMenuOpen && !toolMenuOpen) return;
     const target = event.target;
-    if (target && typeof target.closest === 'function' && target.closest('.area-filter')) return;
-    areaMenuOpen = false;
-    toolMenuOpen = false;
+    const closest = (selector) =>
+      target && typeof target.closest === 'function' && target.closest(selector);
+    if (areaMenuOpen || toolMenuOpen) {
+      if (!closest('.area-filter')) {
+        areaMenuOpen = false;
+        toolMenuOpen = false;
+      }
+    }
+    if (limitsOpen && !closest('.signed-in-line') && !closest('.header-limits')) {
+      limitsOpen = false;
+    }
   }
 
   onMount(() => {
@@ -1422,80 +1471,36 @@
 {:else}
   <div class="container py-4">
     <header class="row align-items-center gy-2 mb-3">
-      <div class="col-12 col-lg-4">
+      <div class="col-12 col-lg-3">
         <h1 class="h2 text-primary mb-0">{config?.appName || 'Reservations'}</h1>
       </div>
-      <div class="col-12 col-lg-4 text-center">
+      <div class="col-12 col-lg-6 text-center position-relative">
         <p class="text-muted mb-0 signed-in-line">
-          <span>Signed in as {me.email} {admin ? '• Admin' : ''}</span>
+          <button
+            type="button"
+            class="signed-in-toggle"
+            aria-expanded={limitsOpen}
+            aria-controls="header-limits"
+            title="Show reservation hours"
+            on:click={() => (limitsOpen = !limitsOpen)}
+          >
+            <span>Signed in as {me.email} {admin ? '• Admin' : ''}</span>
+            {#if limitSummary}
+              <span class="remaining-hours">• {fmtHours(limitSummary.remainingHoursThisWeek)} remaining</span>
+            {/if}
+          </button>
           <button type="button" class="btn btn-link btn-sm p-0 align-baseline sign-out-link" on:click={logout}>Sign out</button>
         </p>
+        {#if limitsOpen && limitSummary}
+          <div id="header-limits" class="header-limits" role="region" aria-label="Reservation hours">
+            <ReservationStats limits={limitSummary} />
+          </div>
+        {/if}
       </div>
-      <div class="col-12 col-lg-4 area-filter d-flex flex-wrap align-items-center justify-content-end gap-2">
-        <div class="dropdown">
-          <button
-            type="button"
-            class="btn btn-sm btn-outline-secondary dropdown-toggle"
-            aria-expanded={toolMenuOpen}
-            aria-haspopup="true"
-            on:click={() => {
-              toolMenuOpen = !toolMenuOpen;
-              areaMenuOpen = false;
-            }}
-          >
-            Filter by tool
-          </button>
-          {#if toolMenuOpen}
-            <ul class="dropdown-menu show area-filter-menu tool-filter-menu">
-              {#each toolFilterOptions as r (r.resourceId)}
-                <li>
-                  <label class="dropdown-item d-flex align-items-center gap-2 mb-0">
-                    <input
-                      class="form-check-input"
-                      type="checkbox"
-                      value={String(r.resourceId)}
-                      checked={toolFilterIds.includes(String(r.resourceId))}
-                      on:change={(e) => toggleToolFilter(String(r.resourceId), e.currentTarget.checked)}
-                    />
-                    <span>{r.name}</span>
-                  </label>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        </div>
-        <div class="dropdown">
-          <button
-            type="button"
-            class="btn btn-sm btn-outline-secondary dropdown-toggle"
-            aria-expanded={areaMenuOpen}
-            aria-haspopup="true"
-            on:click={() => {
-              areaMenuOpen = !areaMenuOpen;
-              toolMenuOpen = false;
-            }}
-          >
-            Filter by area
-          </button>
-          {#if areaMenuOpen}
-            <ul class="dropdown-menu show area-filter-menu">
-              {#each areas as a (a.name)}
-                <li>
-                  <label class="dropdown-item d-flex align-items-center gap-2 mb-0">
-                    <input
-                      class="form-check-input"
-                      type="checkbox"
-                      value={a.name}
-                      checked={areaFilter.includes(a.name)}
-                      on:change={(e) => toggleAreaFilter(a.name, e.currentTarget.checked)}
-                    />
-                    <span>{a.name}</span>
-                  </label>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        </div>
+    </header>
+
+    {#if areaFilter.length || toolFilterIds.length}
+      <div class="filter-chips-row d-flex flex-wrap align-items-center gap-2 mb-3" role="group" aria-label="Active filters">
         {#each areaFilter as name (name)}
           <span class="badge rounded-pill area-chip d-inline-flex align-items-center gap-1">
             {name || 'No area'}
@@ -1518,11 +1523,9 @@
             >×</button>
           </span>
         {/each}
-        {#if areaFilter.length || toolFilterIds.length}
-          <button type="button" class="btn btn-link btn-sm p-0" on:click={clearFilters}>Clear</button>
-        {/if}
+        <button type="button" class="btn btn-link btn-sm p-0" on:click={clearFilters}>Clear</button>
       </div>
-    </header>
+    {/if}
 
     <div class="tab-bar d-flex flex-wrap align-items-end gap-2 mb-4">
       <ul class="nav nav-tabs flex-grow-1">
@@ -1530,7 +1533,75 @@
         <li class="nav-item"><button class="nav-link" class:active={tab === 'list'} on:click={() => setTab('list')}>Reservations</button></li>
         <li class="nav-item"><button class="nav-link" class:active={tab === 'resources'} on:click={() => setTab('resources')}>Tools</button></li>
       </ul>
-      <button class="btn btn-primary new-reservation-button ms-auto" on:click={() => openNewReservation()}>New Reservation</button>
+      <div class="tab-actions d-flex flex-wrap align-items-center justify-content-end gap-2">
+        <div class="area-filter d-flex flex-wrap align-items-center gap-2">
+          <div class="dropdown">
+            <button
+              type="button"
+              class="btn btn-sm btn-outline-secondary dropdown-toggle"
+              aria-expanded={toolMenuOpen}
+              aria-haspopup="true"
+              on:click={() => {
+                toolMenuOpen = !toolMenuOpen;
+                areaMenuOpen = false;
+              }}
+            >
+              Filter by tool
+            </button>
+            {#if toolMenuOpen}
+              <ul class="dropdown-menu show area-filter-menu tool-filter-menu">
+                {#each toolFilterOptions as r (r.resourceId)}
+                  <li>
+                    <label class="dropdown-item d-flex align-items-center gap-2 mb-0">
+                      <input
+                        class="form-check-input"
+                        type="checkbox"
+                        value={String(r.resourceId)}
+                        checked={toolFilterIds.includes(String(r.resourceId))}
+                        on:change={(e) => toggleToolFilter(String(r.resourceId), e.currentTarget.checked)}
+                      />
+                      <span>{r.name}</span>
+                    </label>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+          <div class="dropdown">
+            <button
+              type="button"
+              class="btn btn-sm btn-outline-secondary dropdown-toggle"
+              aria-expanded={areaMenuOpen}
+              aria-haspopup="true"
+              on:click={() => {
+                areaMenuOpen = !areaMenuOpen;
+                toolMenuOpen = false;
+              }}
+            >
+              Filter by area
+            </button>
+            {#if areaMenuOpen}
+              <ul class="dropdown-menu show area-filter-menu">
+                {#each areas as a (a.name)}
+                  <li>
+                    <label class="dropdown-item d-flex align-items-center gap-2 mb-0">
+                      <input
+                        class="form-check-input"
+                        type="checkbox"
+                        value={a.name}
+                        checked={areaFilter.includes(a.name)}
+                        on:change={(e) => toggleAreaFilter(a.name, e.currentTarget.checked)}
+                      />
+                      <span>{a.name}</span>
+                    </label>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        </div>
+        <button class="btn btn-primary new-reservation-button" on:click={() => openNewReservation()}>New Reservation</button>
+      </div>
     </div>
 
     {#if tab === 'calendar'}
@@ -1554,8 +1625,8 @@
         </div>
         <div class="calendar-grid">
           {#each calendarCells as cell}
-            <div class="day-cell" class:outside={!cell.inMonth} class:today={cell.today} role="button" tabindex="0" on:click={() => selectDate(cell.key)} on:keydown={(e) => e.key === 'Enter' && selectDate(cell.key)}>
-              <div class="day-number">{cell.date.getDate()}</div>
+            <div class="day-cell" class:outside={!cell.inMonth} class:today={cell.today} role="button" tabindex="0" data-day={cell.key} on:click={() => openDayInList(cell.key)} on:keydown={(e) => e.key === 'Enter' && openDayInList(cell.key)}>
+              <div class="day-number">{cell.day}</div>
               <div class="day-reservations">
                 {#each cell.clusters.slice(0, 3) as cluster}
                   <button class="cal-event" class:not-mine={!clusterBelongsToMe(cluster)} style={`background:${calendarBackground(cluster.reservations[0]?.resource?.color)}`} title={`${cluster.title} — click to view in reservations list`} on:click|stopPropagation={() => openInList(cluster.reservations[0])}>
@@ -1669,7 +1740,7 @@
                       aria-label={cell.key}
                       aria-pressed={cell.key === pickerInterval.start || cell.key === pickerInterval.end}
                       on:click={() => pickDate(cell.key)}
-                    >{cell.date.getDate()}</button>
+                    >{cell.day}</button>
                   {/each}
                 </div>
               </div>
@@ -1859,24 +1930,7 @@
           {#if showMore}
             <div id="reservation-more" class="vstack gap-3">
               {#if limitSummary}
-                <div class="card bg-light border p-3">
-                  <div class="d-flex justify-content-between">
-                    <span>Weekly limit</span>
-                    <strong>{fmtHours(limitSummary.maxHoursPerWeek)}</strong>
-                  </div>
-                  <div class="d-flex justify-content-between">
-                    <span>Used this week</span>
-                    <strong>{fmtHours(limitSummary.usedHoursThisWeek)}</strong>
-                  </div>
-                  <div class="d-flex justify-content-between">
-                    <span>Remaining</span>
-                    <strong>{fmtHours(limitSummary.remainingHoursThisWeek)}</strong>
-                  </div>
-                  <div class="d-flex justify-content-between">
-                    <span>This reservation</span>
-                    <strong class:text-danger={limitSummary.remainingHoursThisWeek !== null && pendingBusinessHours > limitSummary.remainingHoursThisWeek}>{fmtHours(pendingBusinessHours)}</strong>
-                  </div>
-                </div>
+                <ReservationStats limits={limitSummary} pendingHours={pendingBusinessHours} />
               {/if}
               {#if admin}
                 <div>
@@ -1979,8 +2033,8 @@
           <table class="table table-hover align-middle">
             <thead>
               <tr>
-                <th aria-sort={resourceSort === 'name' ? (resourceSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}>
-                  <button type="button" class="sort-header" class:active={resourceSort === 'name'} class:asc={resourceSort === 'name' && resourceSortDir === 'asc'} class:desc={resourceSort === 'name' && resourceSortDir === 'desc'} title="Sort by name" on:click={() => setResourceSort('name')}>Name</button>
+                <th aria-sort={groupedByArea ? (resourceSort === 'area' ? (resourceSortDir === 'desc' ? 'descending' : 'ascending') : 'none') : (resourceSort === 'name' ? (resourceSortDir === 'desc' ? 'descending' : 'ascending') : 'none')}>
+                  {#if groupedByArea}<button type="button" class="sort-header" class:active={resourceSort === 'name'} class:asc={resourceSort === 'name' && resourceSortDir === 'asc'} class:desc={resourceSort === 'name' && resourceSortDir === 'desc'} title="Sort by name" on:click={() => setResourceSort('name')}>Name</button>{' and '}<button type="button" class="sort-header" class:active={resourceSort === 'area'} class:asc={resourceSort === 'area' && resourceSortDir === 'asc'} class:desc={resourceSort === 'area' && resourceSortDir === 'desc'} title="Sort by area" on:click={() => setResourceSort('area')}>Area</button>{:else}<button type="button" class="sort-header" class:active={resourceSort === 'name'} class:asc={resourceSort === 'name' && resourceSortDir === 'asc'} class:desc={resourceSort === 'name' && resourceSortDir === 'desc'} title="Sort by name" on:click={() => setResourceSort('name')}>Name</button>{/if}
                 </th>
                 {#if !groupedByArea}
                   <th aria-sort={resourceSort === 'area' ? (resourceSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}>
@@ -2073,6 +2127,28 @@
 <style>
   .resource-sort { width: 12.5rem; }
   .sign-out-link { margin-left: 0.5rem; }
+  .signed-in-toggle {
+    border: 0;
+    background: none;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .signed-in-toggle:hover .remaining-hours,
+  .signed-in-toggle:focus-visible .remaining-hours { text-decoration: underline; }
+  .remaining-hours { color: #0b5c72; font-weight: 600; }
+  .header-limits {
+    position: absolute;
+    top: 100%;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1040;
+    min-width: 16rem;
+    margin-top: 0.35rem;
+    text-align: left;
+    box-shadow: 0 0.5rem 1rem rgba(0, 0, 0, 0.15);
+  }
   @media (min-width: 992px) {
     .signed-in-line { white-space: nowrap; }
   }
@@ -2250,9 +2326,21 @@
     border-radius: 0.375rem;
   }
   .photo-lightbox-name { color: #fff; }
-  .photo-lightbox-link { color: #cfe9f2; font-weight: 600; }
-  .photo-lightbox-link:hover,
-  .photo-lightbox-link:focus-visible { color: #fff; }
+  .photo-lightbox .photo-lightbox-link {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.6);
+    border-radius: 999px;
+    padding: 0.2rem 0.65rem;
+    font-weight: 600;
+    text-decoration: underline;
+  }
+  .photo-lightbox .photo-lightbox-link:hover,
+  .photo-lightbox .photo-lightbox-link:focus-visible {
+    color: #0b5c72;
+    background: #fff;
+    border-color: #fff;
+  }
   .selected-tool-status {
     color: #6c757d;
     font-size: 0.85rem;
