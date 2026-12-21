@@ -25,11 +25,36 @@
   let reservationsRequestId = 0;
   let areas = [];
   let reservations = [];
+  // Top-level filters live in the URL query string so a reload, or a shared
+  // link, restores them.
+  function filtersFromUrl() {
+    if (typeof window === 'undefined') return { areas: [], tools: [] };
+    const params = new URLSearchParams(window.location.search);
+    return {
+      areas: params.getAll('area'),
+      tools: params.getAll('tool')
+    };
+  }
+
+  function persistFiltersToUrl(filterAreas, filterTools) {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    params.delete('area');
+    params.delete('tool');
+    for (const area of filterAreas) params.append('area', area);
+    for (const id of filterTools) params.append('tool', id);
+    const query = params.toString();
+    const next = `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`;
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (next !== current) window.history.replaceState(null, '', next);
+  }
+
+  const initialFilters = filtersFromUrl();
   // Global area filter: empty means every area is shown.
-  let areaFilter = [];
+  let areaFilter = initialFilters.areas;
   let areaMenuOpen = false;
   // Global tool filter: empty means reservations for every tool are shown.
-  let toolFilterIds = [];
+  let toolFilterIds = initialFilters.tools;
   let toolMenuOpen = false;
   let limitSummary = null;
   // Title, description and the limits/usage summary stay tucked away behind
@@ -46,6 +71,14 @@
   let listAnchor = isoDate(new Date());
   let listFocusRef = '';
   const LIST_WINDOW_DAYS = 30;
+  // Keep the URL in sync whenever the top-level filters change.
+  $: persistFiltersToUrl(areaFilter, toolFilterIds);
+
+  // The Tools tab looks further ahead than the calendar month so the next
+  // booking for each tool is visible.
+  const NEXT_RESERVATION_WINDOW_DAYS = 90;
+  let nextReservations = [];
+  let nextReservationsRequestId = 0;
 
   let viewYear = new Date().getFullYear();
   let viewMonth = new Date().getMonth();
@@ -299,10 +332,22 @@
     return [...items].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
   }
 
-  function sortResourcesByCode(items) {
+  // Sort order for the Tools tab's "Next reservation" column. Tools with
+  // nothing booked always sort after the ones with an upcoming booking.
+  function sortResourcesByNextReservation(items, direction, nextByResource) {
+    const stamp = (resource) => {
+      const next = nextByResource.get(String(resource.resourceId ?? ''));
+      return next ? next.start : null;
+    };
     return [...items].sort((a, b) => {
-      const diff = String(a.toolCode || '').localeCompare(String(b.toolCode || ''));
-      if (diff !== 0) return diff;
+      const aStart = stamp(a);
+      const bStart = stamp(b);
+      if (aStart === null && bStart === null) {
+        return String(a.name || '').localeCompare(String(b.name || ''));
+      }
+      if (aStart === null) return 1;
+      if (bStart === null) return -1;
+      if (aStart !== bStart) return direction === 'desc' ? bStart - aStart : aStart - bStart;
       return String(a.name || '').localeCompare(String(b.name || ''));
     });
   }
@@ -359,12 +404,12 @@
     });
   }
 
-  function monthLabel() {
-    return new Date(viewYear, viewMonth, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  function monthLabel(year, month) {
+    return new Date(year, month, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
   }
 
-  function pickerLabel() {
-    return new Date(pickerYear, pickerMonth, 1).toLocaleDateString(undefined, {
+  function pickerLabel(year, month) {
+    return new Date(year, month, 1).toLocaleDateString(undefined, {
       month: 'long',
       year: 'numeric'
     });
@@ -593,17 +638,101 @@
     return cells;
   }
 
+  // Earliest booking that has not finished yet for each tool, used by the
+  // Tools tab's "Next reservation" column.
+  $: nextReservationByResource = (() => {
+    const map = new Map();
+    const now = Date.now();
+    for (const reservation of nextReservations) {
+      const id = String(reservation.resourceId ?? reservation.resource?.resourceId ?? '');
+      if (!id) continue;
+      const start = new Date(reservation.startDate).getTime();
+      const end = new Date(reservation.endDate || reservation.startDate).getTime();
+      if (isNaN(start)) continue;
+      if (!isNaN(end) && end <= now) continue;
+      const existing = map.get(id);
+      if (!existing || start < existing.start) {
+        map.set(id, { start, reservation });
+      }
+    }
+    return map;
+  })();
+
+  function formatReservationStart(iso) {
+    const date = new Date(iso);
+    if (isNaN(date)) return '';
+    const day = date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    const time = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    return `${day}, ${time}`;
+  }
+
+  function nextReservationLabel(next) {
+    if (!next) return '';
+    if (next.start <= Date.now()) return 'Now';
+    return formatReservationStart(next.reservation.startDate);
+  }
+
+  async function loadNextReservations() {
+    const today = new Date();
+    const end = new Date(today);
+    end.setDate(end.getDate() + NEXT_RESERVATION_WINDOW_DAYS);
+    const params = new URLSearchParams({
+      mine: '0',
+      start: `${isoDate(today)}T00:00:00`,
+      end: `${isoDate(end)}T23:59:59`
+    });
+    const requestId = ++nextReservationsRequestId;
+    try {
+      const data = await api.get(`/api/reservations?${params.toString()}`);
+      if (requestId !== nextReservationsRequestId) return;
+      nextReservations = data.reservations || [];
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
+  // Refresh the next reservations whenever the Tools tab is shown.
+  $: if (me && tab === 'resources') {
+    loadNextReservations();
+  }
+
+  // Top-level area/tool filters also narrow the Tools tab, not just the
+  // calendar and reservation list.
+  function resourceMatchesTopLevelFilters(resource, areas, toolIds) {
+    if (areas.length) {
+      const area = String(resource?.area || '').trim();
+      if (!areas.includes(area)) return false;
+    }
+    if (toolIds.length) {
+      const id = String(resource?.resourceId ?? '');
+      if (!toolIds.includes(id)) return false;
+    }
+    return true;
+  }
+
+  $: filteredResources = resources.filter((r) =>
+    resourceMatchesTopLevelFilters(r, areaFilter, toolFilterIds)
+  );
   $: sortedResources = (() => {
+    if (resourceSort === 'next') {
+      return sortResourcesByNextReservation(
+        filteredResources,
+        resourceSortDir,
+        nextReservationByResource
+      );
+    }
     const ascending =
       resourceSort === 'state'
-        ? sortResourcesByState(resources)
+        ? sortResourcesByState(filteredResources)
         : resourceSort === 'area'
-          ? sortResourcesByArea(resources)
-          : resourceSort === 'code'
-            ? sortResourcesByCode(resources)
-            : sortToolsByName(resources);
+          ? sortResourcesByArea(filteredResources)
+          : sortToolsByName(filteredResources);
     return resourceSortDir === 'desc' ? [...ascending].reverse() : ascending;
   })();
+  $: toolsCountLabel =
+    filteredResources.length === resources.length
+      ? `${resources.length} tool(s)`
+      : `${filteredResources.length} tool(s) of ${resources.length}`;
   $: toolFilterOptions = sortToolsByName(resources);
   // "Sort by area" groups the tools table under area section headers instead
   // of repeating the area in its own column.
@@ -611,6 +740,8 @@
   $: resourceAreaGroups = groupedByArea
     ? groupResourcesByArea(sortedResources)
     : [{ area: '', items: sortedResources }];
+  // Reactive so the header follows the next/previous month buttons.
+  $: monthHeading = monthLabel(viewYear, viewMonth);
   // Follow the form's date (default, edited reservation, typed input) so the
   // embedded picker always opens on the selected month.
   $: if (form.date && form.date !== pickerSyncedDate) {
@@ -706,7 +837,11 @@
     tab = next;
     if (hashTab() !== next) {
       // Normalize an unknown/empty hash without adding a history entry.
-      window.history.replaceState(null, '', `#${next}`);
+      window.history.replaceState(
+        null,
+        '',
+        `${window.location.pathname}${window.location.search}#${next}`
+      );
     }
     if (me && (previous === 'list') !== (next === 'list')) {
       loadReservations();
@@ -895,6 +1030,15 @@
   function historyLink(resource) {
     const url = String(resource?.historyUrl || '').trim();
     return /^https?:\/\//i.test(url) ? url : '';
+  }
+
+  // Hovering a tool's status reveals its Airtable status message; when the
+  // status is also a maintenance history link, say so.
+  function statusTooltip(resource) {
+    const name = statusName(resource);
+    const detail = statusText(resource);
+    const label = detail && detail !== name ? `${name}: ${detail}` : name;
+    return historyLink(resource) ? `${label} (click for maintenance history)` : label;
   }
 
   // The booking form shows the tool's "Status Message" from Airtable (e.g.
@@ -1282,7 +1426,10 @@
         <h1 class="h2 text-primary mb-0">{config?.appName || 'Reservations'}</h1>
       </div>
       <div class="col-12 col-lg-4 text-center">
-        <p class="text-muted mb-0">Signed in as {me.email} {admin ? '• Admin' : ''}</p>
+        <p class="text-muted mb-0 signed-in-line">
+          <span>Signed in as {me.email} {admin ? '• Admin' : ''}</span>
+          <button type="button" class="btn btn-link btn-sm p-0 align-baseline sign-out-link" on:click={logout}>Sign out</button>
+        </p>
       </div>
       <div class="col-12 col-lg-4 area-filter d-flex flex-wrap align-items-center justify-content-end gap-2">
         <div class="dropdown">
@@ -1374,7 +1521,6 @@
         {#if areaFilter.length || toolFilterIds.length}
           <button type="button" class="btn btn-link btn-sm p-0" on:click={clearFilters}>Clear</button>
         {/if}
-        <button class="btn btn-outline-secondary" on:click={logout}>Sign out</button>
       </div>
     </header>
 
@@ -1397,7 +1543,7 @@
         {/if}
         <div class="d-flex justify-content-between align-items-center mb-3">
           <button class="btn btn-outline-secondary" on:click={() => changeMonth(-1)}>‹ Previous</button>
-          <h2 class="h4 mb-0">{monthLabel()}</h2>
+          <h2 class="h4 mb-0">{monthHeading}</h2>
           <button class="btn btn-outline-secondary" on:click={() => changeMonth(1)}>Next ›</button>
         </div>
         <div class="calendar-scroll">
@@ -1498,7 +1644,7 @@
               <div class="date-picker" role="group" aria-label="Choose a reservation date">
                 <div class="d-flex justify-content-between align-items-center mb-2">
                   <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="Previous month" on:click={() => shiftPickerMonth(-1)}>‹</button>
-                  <strong class="small">{pickerLabel()}</strong>
+                  <strong class="small">{pickerLabel(pickerYear, pickerMonth)}</strong>
                   <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="Next month" on:click={() => shiftPickerMonth(1)}>›</button>
                 </div>
                 {#if form.multiDay}
@@ -1817,12 +1963,12 @@
               <option value="name:desc">Name (Z–A)</option>
               <option value="area:asc">Area (A–Z)</option>
               <option value="area:desc">Area (Z–A)</option>
+              <option value="next:asc">Next reservation (soonest)</option>
+              <option value="next:desc">Next reservation (latest)</option>
               <option value="state:asc">Status (Red first)</option>
               <option value="state:desc">Status (Green first)</option>
-              <option value="code:asc">Tool code (A–Z)</option>
-              <option value="code:desc">Tool code (Z–A)</option>
             </select>
-            <span class="text-muted">{resources.length} tool(s)</span>
+            <span class="text-muted tools-count">{toolsCountLabel}</span>
           </div>
         </div>
         <p class="text-muted small mb-3">
@@ -1841,8 +1987,8 @@
                     <button type="button" class="sort-header" class:active={resourceSort === 'area'} class:asc={resourceSort === 'area' && resourceSortDir === 'asc'} class:desc={resourceSort === 'area' && resourceSortDir === 'desc'} title="Sort by area" on:click={() => setResourceSort('area')}>Area</button>
                   </th>
                 {/if}
-                <th aria-sort={resourceSort === 'code' ? (resourceSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}>
-                  <button type="button" class="sort-header" class:active={resourceSort === 'code'} class:asc={resourceSort === 'code' && resourceSortDir === 'asc'} class:desc={resourceSort === 'code' && resourceSortDir === 'desc'} title="Sort by tool code" on:click={() => setResourceSort('code')}>Tool code</button>
+                <th aria-sort={resourceSort === 'next' ? (resourceSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}>
+                  <button type="button" class="sort-header" class:active={resourceSort === 'next'} class:asc={resourceSort === 'next' && resourceSortDir === 'asc'} class:desc={resourceSort === 'next' && resourceSortDir === 'desc'} title="Sort by next reservation" on:click={() => setResourceSort('next')}>Next reservation</button>
                 </th>
                 <th aria-sort={resourceSort === 'state' ? (resourceSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}>
                   <button type="button" class="sort-header" class:active={resourceSort === 'state'} class:asc={resourceSort === 'state' && resourceSortDir === 'asc'} class:desc={resourceSort === 'state' && resourceSortDir === 'desc'} title="Sort by status" on:click={() => setResourceSort('state')}>Status</button>
@@ -1850,6 +1996,11 @@
               </tr>
             </thead>
             <tbody>
+              {#if !filteredResources.length}
+                <tr>
+                  <td colspan="4" class="text-muted">No tools match the current filters.</td>
+                </tr>
+              {/if}
               {#each resourceAreaGroups as group (group.area || 'all')}
                 {#if groupedByArea}
                   <tr class="area-section-row">
@@ -1865,6 +2016,8 @@
                   </tr>
                 {/if}
                 {#each group.items as r (r.resourceId ?? r.name)}
+                  {@const historyUrl = historyLink(r)}
+                  {@const next = nextReservationByResource.get(String(r.resourceId ?? ''))}
                   <tr class:area-grouped-row={groupedByArea}>
                     <td>
                       <button
@@ -1875,11 +2028,35 @@
                       >{r.name}</button>
                     </td>
                     {#if !groupedByArea}<td>{r.area || ''}</td>{/if}
-                    <td>{r.toolCode || ''}</td>
                     <td>
-                      <span class="d-inline-flex align-items-center gap-2">
-                        <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
-                        <span class="status-label">{statusName(r)}</span>
+                      {#if next}
+                        <button
+                          type="button"
+                          class="next-reservation-link"
+                          title={`Open the ${r.name} reservation in the list`}
+                          on:click={() => openInList(next.reservation)}
+                        >{nextReservationLabel(next)}</button>
+                      {/if}
+                    </td>
+                    <td>
+                      <span class="status-cell" title={statusTooltip(r)}>
+                        {#if historyUrl}
+                          <a
+                            class="status-link"
+                            href={historyUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label={`${r.name} maintenance history`}
+                          >
+                            <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
+                            <span class="status-label">{statusName(r)}</span>
+                          </a>
+                        {:else}
+                          <span class="d-inline-flex align-items-center gap-2">
+                            <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
+                            <span class="status-label">{statusName(r)}</span>
+                          </span>
+                        {/if}
                       </span>
                     </td>
                   </tr>
@@ -1895,6 +2072,10 @@
 
 <style>
   .resource-sort { width: 12.5rem; }
+  .sign-out-link { margin-left: 0.5rem; }
+  @media (min-width: 992px) {
+    .signed-in-line { white-space: nowrap; }
+  }
   .sort-header {
     border: 0;
     background: none;
@@ -1940,6 +2121,28 @@
   }
   .tool-filter-link:hover,
   .tool-filter-link:focus-visible { color: #063a4a; }
+  .status-cell { display: inline-flex; align-items: center; }
+  .next-reservation-link {
+    border: 0;
+    background: none;
+    padding: 0;
+    color: #0b5c72;
+    text-decoration: underline;
+    text-align: left;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .next-reservation-link:hover,
+  .next-reservation-link:focus-visible { color: #063a4a; }
+  .status-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: inherit;
+    text-decoration: none;
+  }
+  .status-link:hover .status-label,
+  .status-link:focus-visible .status-label { text-decoration: underline; }
   .tool-filter-menu { min-width: 14rem; }
   .tool-link {
     border: 0;
@@ -2131,7 +2334,14 @@
     box-shadow: inset 3px 0 0 var(--bs-primary, #68c8e1);
   }
   .reservation-row.other-user > td { color: #6c757d; }
-  .reservation-row.focused > td { background-color: #fff3cd; }
+  .reservation-row.focused > td {
+    background-color: #fff3cd;
+    animation: reservation-flash 1.2s ease-out;
+  }
+  @keyframes reservation-flash {
+    0% { background-color: #ffe066; }
+    100% { background-color: #fff3cd; }
+  }
   .list-date-input { width: 11rem; }
   .date-row th {
     background: #f8f9fa;
