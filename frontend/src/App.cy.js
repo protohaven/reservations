@@ -10,55 +10,125 @@ const ME = {
   isAdmin: true
 };
 
+// The app pins every timestamp to Protohaven's Eastern timezone, so fixtures
+// and expectations must use the same zone instead of the browser's locale.
+const TIME_ZONE = 'America/New_York';
+const LOCALE = 'en-US';
+
+function zonedParts(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  const parts = new Intl.DateTimeFormat(LOCALE, {
+    timeZone: TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(date);
+  const result = {};
+  for (const part of parts) {
+    if (part.type !== 'literal') result[part.type] = Number(part.value);
+  }
+  return result;
+}
+
+function easternKey(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  const { year, month, day } = zonedParts(date);
+  return keyFromParts(year, month - 1, day);
+}
+
+function keyParts(key) {
+  const [y, m, d] = String(key).split('-').map(Number);
+  return { year: y, month: (m || 1) - 1, day: d || 1 };
+}
+
+function keyFromParts(year, month, day) {
+  const date = new Date(Date.UTC(year, month, day));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    date.getUTCDate()
+  ).padStart(2, '0')}`;
+}
+
+function shiftKey(key, days) {
+  const { year, month, day } = keyParts(key);
+  return keyFromParts(year, month, day + days);
+}
+
+function easternOffsetMs(date) {
+  const parts = zonedParts(date);
+  const wallAsUtc = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    parts.second
+  );
+  return wallAsUtc - date.getTime();
+}
+
+// Build an ISO instant for a wall-clock time in Eastern time.
+function easternIso(year, month, day, hour, minute = 0) {
+  const wallUtc = Date.UTC(year, month, day, hour, minute, 0);
+  let utc = wallUtc;
+  for (let i = 0; i < 3; i += 1) {
+    const next = wallUtc - easternOffsetMs(new Date(utc));
+    if (next === utc) break;
+    utc = next;
+  }
+  return new Date(utc).toISOString();
+}
+
 function localIso(day, hour, minute = 0) {
-  const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth(), day, hour, minute).toISOString();
+  const now = zonedParts(new Date());
+  return easternIso(now.year, now.month - 1, day, hour, minute);
 }
 
 // The reservations list hides past dates, so fixtures live on days that are
 // both >= today and inside the current month.
 function futureDay(offset) {
-  const now = new Date();
-  const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  return Math.min(now.getDate() + offset, lastDay);
-}
-
-function dateOffset(date, days) {
-  const shifted = new Date(date);
-  shifted.setDate(shifted.getDate() + days);
-  return shifted;
+  const now = zonedParts(new Date());
+  const lastDay = new Date(Date.UTC(now.year, now.month, 0)).getUTCDate();
+  return Math.min(now.day + offset, lastDay);
 }
 
 function relativeIso(dayOffset, hour, minute = 0) {
-  const date = new Date();
-  date.setDate(date.getDate() + dayOffset);
-  date.setHours(hour, minute, 0, 0);
-  return date.toISOString();
+  const now = zonedParts(new Date());
+  const date = new Date(Date.UTC(now.year, now.month - 1, now.day + dayOffset));
+  return easternIso(
+    date.getUTCFullYear(),
+    date.getUTCMonth(),
+    date.getUTCDate(),
+    hour,
+    minute
+  );
 }
 
 function isoKeyForDay(day) {
-  const now = new Date();
-  const date = new Date(now.getFullYear(), now.getMonth(), day);
-  return localKey(date);
-}
-
-function localKey(date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
-    date.getDate()
-  ).padStart(2, '0')}`;
+  const now = zonedParts(new Date());
+  return keyFromParts(now.year, now.month - 1, day);
 }
 
 function isoKeyForOffset(dayOffset) {
-  const date = new Date();
-  date.setDate(date.getDate() + dayOffset);
-  return localKey(date);
+  return shiftKey(easternKey(new Date()), dayOffset);
 }
 
 // Mirrors the Tools tab's "Next reservation" column formatting.
 function nextReservationLabel(iso) {
   const date = new Date(iso);
-  const day = date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-  const time = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const day = new Intl.DateTimeFormat(LOCALE, {
+    timeZone: TIME_ZONE,
+    month: 'short',
+    day: 'numeric'
+  }).format(date);
+  const time = new Intl.DateTimeFormat(LOCALE, {
+    timeZone: TIME_ZONE,
+    hour: 'numeric',
+    minute: '2-digit'
+  }).format(date);
   return `${day}, ${time}`;
 }
 
@@ -424,6 +494,32 @@ describe('reservations app', () => {
     cy.contains('h2', 'Edit reservation').should('not.exist');
   });
 
+  it('opens the reservations list for a calendar day when clicking its empty space', () => {
+    mountApp({ hash: 'calendar' });
+
+    cy.get('.calendar-grid:not(.day-head) .day-cell').then(($cells) => {
+      const cell = [...$cells].find(
+        (el) => el.querySelectorAll('button.cal-event, button.more').length === 0
+      );
+      const dayKey = cell.getAttribute('data-day');
+      cy.wrap(cell).click();
+      cy.location('hash').should('eq', '#list');
+      cy.get('input[type="date"]').should('have.value', dayKey);
+      cy.get('.modal[role="dialog"]').should('not.exist');
+    });
+  });
+
+  it('opens the day list without focusing a reservation when clicking empty space on a booked day', () => {
+    mountApp({ hash: 'calendar' });
+
+    const dayKey = isoKeyForDay(futureDay(1));
+    cy.get(`.day-cell[data-day="${dayKey}"]`).click('bottomRight');
+    cy.location('hash').should('eq', '#list');
+    cy.get('input[type="date"]').should('have.value', dayKey);
+    cy.get('tr.reservation-row.focused').should('not.exist');
+    cy.contains('tr.reservation-row', 'Table Saw').should('be.visible');
+  });
+
   it('snaps to the hidden reservations when clicking the more link', () => {
     const day = futureDay(1);
     const bookings = [
@@ -545,12 +641,16 @@ describe('reservations app', () => {
   it('updates the calendar month heading with the previous and next buttons', () => {
     mountApp({ hash: 'calendar' });
 
-    const label = (date) =>
-      date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-    const now = new Date();
-    const current = label(new Date(now.getFullYear(), now.getMonth(), 1));
-    const next = label(new Date(now.getFullYear(), now.getMonth() + 1, 1));
-    const previous = label(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+    const label = (year, month) =>
+      new Intl.DateTimeFormat(LOCALE, {
+        timeZone: 'UTC',
+        month: 'long',
+        year: 'numeric'
+      }).format(new Date(Date.UTC(year, month, 1)));
+    const now = zonedParts(new Date());
+    const current = label(now.year, now.month - 1);
+    const next = label(now.year, now.month);
+    const previous = label(now.year, now.month - 2);
 
     cy.get('.calendar-view h2').should('have.text', current);
     cy.contains('button', 'Next ›').click();
@@ -701,17 +801,16 @@ describe('reservations app', () => {
     cy.get('#form-multiday').check();
     cy.get('#form-end-date').should('be.visible');
 
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    cy.get('#form-end-date').invoke('val', localKey(dateOffset(tomorrow, -1))).trigger('input');
+    const tomorrowKey = shiftKey(easternKey(new Date()), 1);
+    cy.get('#form-end-date').invoke('val', shiftKey(tomorrowKey, -1)).trigger('input');
     cy.get('.modal .range-error')
       .should('be.visible')
       .and('have.text', 'End date must be on or after the start date');
 
     // Moving the start date past the end date pulls the end date along.
-    cy.get('#form-date').invoke('val', localKey(dateOffset(tomorrow, 1))).trigger('change');
+    cy.get('#form-date').invoke('val', shiftKey(tomorrowKey, 1)).trigger('change');
     cy.get('.modal .range-error').should('not.exist');
-    cy.get('#form-end-date').should('have.value', localKey(dateOffset(tomorrow, 1)));
+    cy.get('#form-end-date').should('have.value', shiftKey(tomorrowKey, 1));
   });
 
   it('creates a multi-day reservation from the end date field', () => {
@@ -719,10 +818,8 @@ describe('reservations app', () => {
     openNewReservationModal();
     cy.get('#form-multiday').check();
 
-    const first = new Date();
-    first.setDate(first.getDate() + 1);
-    const startKey = localKey(first);
-    const endKey = localKey(dateOffset(first, 2));
+    const startKey = shiftKey(easternKey(new Date()), 1);
+    const endKey = shiftKey(startKey, 2);
     cy.get('#form-date').invoke('val', startKey).trigger('change');
     cy.get('#form-end-date').invoke('val', endKey).trigger('input');
     cy.get('input[type="checkbox"][value="1"]').scrollIntoView().check();
@@ -745,13 +842,10 @@ describe('reservations app', () => {
     openNewReservationModal();
     cy.get('#form-multiday').check();
 
-    const base = new Date();
-    base.setDate(base.getDate() + 1);
-    const month = base.getMonth();
-    const year = base.getFullYear();
-    const startKey = localKey(new Date(year, month, 5));
-    const midKey = localKey(new Date(year, month, 6));
-    const endKey = localKey(new Date(year, month, 8));
+    const base = keyParts(shiftKey(easternKey(new Date()), 1));
+    const startKey = keyFromParts(base.year, base.month, 5);
+    const midKey = keyFromParts(base.year, base.month, 6);
+    const endKey = keyFromParts(base.year, base.month, 8);
 
     cy.contains('.picker-hint', 'Pick the first day, then the last day')
       .scrollIntoView()
@@ -935,11 +1029,10 @@ describe('reservations app', () => {
     mountApp({ hash: 'calendar' });
     openNewReservationModal();
 
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const tomorrowKey = localKey(tomorrow);
-    const thisMonthDay = localKey(new Date(tomorrow.getFullYear(), tomorrow.getMonth(), 15));
-    const nextMonthDay = localKey(new Date(tomorrow.getFullYear(), tomorrow.getMonth() + 1, 15));
+    const tomorrowKey = shiftKey(easternKey(new Date()), 1);
+    const base = keyParts(tomorrowKey);
+    const thisMonthDay = keyFromParts(base.year, base.month, 15);
+    const nextMonthDay = keyFromParts(base.year, base.month + 1, 15);
 
     // The picker is already visible; no click needed to open it.
     cy.get('.date-picker').scrollIntoView().should('be.visible');
@@ -1092,8 +1185,14 @@ describe('reservations app', () => {
     cy.get('#resource-sort').select('area:asc').should('have.value', 'area:asc');
     // Sorting by area drops the Area column and groups rows under area headers.
     cy.get('table thead th').should('have.length', 3).then(($heads) => {
-      expect(toolNames($heads)).to.deep.equal(['Name', 'Next reservation', 'Status']);
+      expect(toolNames($heads)).to.deep.equal(['Name and Area', 'Next reservation', 'Status']);
     });
+    cy.contains('table thead th', 'Name and Area')
+      .should('have.attr', 'aria-sort', 'ascending')
+      .find('button.sort-header')
+      .filter((_, el) => el.textContent.trim() === 'Area')
+      .should('have.class', 'active')
+      .and('have.class', 'asc');
     cy.get('table tbody tr td:first-child').should(($cells) => {
       // Metal before Woodshop, alphabetically within each area.
       expect(toolNames($cells)).to.deep.equal(['Old Mill', 'Band Saw', 'Planer', 'Table Saw']);
@@ -1235,6 +1334,21 @@ describe('reservations app', () => {
     cy.get('#resource-sort').should('have.value', 'area:asc');
     cy.get('table thead th').should('have.length', 3);
     cy.get('table tbody tr.area-section-row th').should('have.length', 2);
+
+    // Grouped by area, the combined header still sorts by name when clicked.
+    cy.contains('table thead th', 'Name and Area')
+      .should('have.attr', 'aria-sort', 'ascending')
+      .within(() => {
+        cy.contains('button.sort-header', 'Area')
+          .should('have.class', 'active')
+          .and('have.class', 'asc');
+        cy.contains('button.sort-header', 'Name').should('not.have.class', 'active');
+        cy.contains('button.sort-header', 'Name').click();
+      });
+    cy.get('#resource-sort').should('have.value', 'name:asc');
+    cy.get('table thead th').should('have.length', 4);
+    cy.get('table tbody tr.area-section-row').should('not.exist');
+    cy.get('table thead th').first().should('have.text', 'Name');
   });
 
   it('links to Airtable instead of toggling tools in the resources tab', () => {
@@ -1286,7 +1400,7 @@ describe('reservations app', () => {
     cy.get('.tool-chip').should('have.length', 1).and('contain', 'Band Saw');
     cy.contains('tr.reservation-row', 'Band Saw').should('be.visible');
     cy.get('tbody').should('not.contain', 'Table Saw');
-    cy.contains('header button', 'Filter by tool').click();
+    cy.contains('.tab-bar button', 'Filter by tool').click();
     cy.get('.tool-filter-menu input[value="3"]').should('be.checked');
   });
 
@@ -1329,7 +1443,7 @@ describe('reservations app', () => {
     cy.get('.area-chip').should('have.length', 1).and('contain', 'Metal');
     cy.contains('tr.reservation-row', 'Metal Worker').should('be.visible');
     cy.get('tbody').should('not.contain', 'Table Saw');
-    cy.contains('header button', 'Filter by area').click();
+    cy.contains('.tab-bar button', 'Filter by area').click();
     cy.get('.area-filter-menu input[value="Metal"]').should('be.checked');
   });
 
@@ -1525,31 +1639,84 @@ describe('reservations app', () => {
         const title = box($title[0]);
         cy.contains('header p', 'Signed in as').then(($signed) => {
           const signed = box($signed[0]);
-          cy.contains('header button', 'Filter by area').then(($filter) => {
-            const filter = box($filter[0]);
-            cy.get('header button.sign-out-link')
-              .should('contain', 'Sign out')
-              .then(($out) => {
-                const out = box($out[0]);
+          cy.get('header button.sign-out-link')
+            .should('contain', 'Sign out')
+            .then(($out) => {
+              const out = box($out[0]);
 
-                // Title left, signed-in line centred on the page, controls right.
-                expect(centreX(title)).to.be.lessThan(centreX(signed));
-                expect(centreX(signed)).to.be.closeTo(centreX(header), 4);
-                expect(centreX(filter)).to.be.greaterThan(centreX(signed));
+              // Title left, signed-in line centred on the page.
+              expect(centreX(title)).to.be.lessThan(centreX(signed));
+              expect(centreX(signed)).to.be.closeTo(centreX(header), 4);
 
-                // The sign out link trails the signed-in text on the same line.
-                expect(out.left).to.be.greaterThan(box($signed.find('span')[0]).right - 1);
-                expect(centreY(out)).to.be.closeTo(centreY(box($signed.find('span')[0])), 4);
+              // The sign out link trails the signed-in text on the same line.
+              expect(out.left).to.be.greaterThan(box($signed.find('span')[0]).right - 1);
+              expect(centreY(out)).to.be.closeTo(centreY(box($signed.find('span')[0])), 4);
+            });
+        });
+      });
+    });
+  });
 
-                // Filter by area stays in the header's right column.
-                expect(centreY(filter)).to.be.closeTo(centreY(signed), 2);
+  it('shows remaining reservation hours in the header and opens the stats card on click', () => {
+    mountApp({ hash: 'calendar' });
 
-                // The filter controls line up with the right edge of the content.
-                cy.get('.tab-bar').then(($bar) => {
-                  expect(filter.right).to.be.closeTo($bar[0].getBoundingClientRect().right, 2);
-                });
-              });
-          });
+    cy.contains('header .signed-in-line', '38.5h remaining').should('be.visible');
+    cy.get('.header-limits').should('not.exist');
+
+    cy.contains('header button.signed-in-toggle', '38.5h remaining').click();
+    cy.get('.header-limits .reservation-stats')
+      .should('be.visible')
+      .and('contain', 'Weekly limit')
+      .and('contain', '40.0h')
+      .and('contain', 'Used this week')
+      .and('contain', '1.5h')
+      .and('contain', 'Remaining')
+      .and('contain', '38.5h');
+
+    // Clicking outside dismisses the stats popover.
+    cy.get('h1').click();
+    cy.get('.header-limits').should('not.exist');
+  });
+
+  it('moves the filter dropdowns beside New Reservation and chips onto their own row', () => {
+    cy.viewport(1280, 900);
+    mountApp({ hash: 'calendar' });
+
+    const box = (el) => el.getBoundingClientRect();
+    const centreY = (r) => (r.top + r.bottom) / 2;
+
+    // Filter controls leave the header so they cannot cover the signed-in info.
+    cy.get('header').should('not.contain', 'Filter by area');
+    cy.get('header').should('not.contain', 'Filter by tool');
+
+    cy.get('.tab-bar').then(($bar) => {
+      const bar = box($bar[0]);
+      cy.contains('.tab-bar button', 'Filter by area').then(($filter) => {
+        const filter = box($filter[0]);
+        cy.get('.tab-bar button.new-reservation-button').then(($new) => {
+          const button = box($new[0]);
+          // The dropdowns sit right beside the New Reservation button.
+          expect(filter.right).to.be.lessThan(button.left);
+          expect(button.left - filter.right).to.be.lessThan(120);
+          expect(centreY(filter)).to.be.closeTo(centreY(button), 4);
+          expect(button.right).to.be.closeTo(bar.right, 2);
+        });
+      });
+    });
+
+    cy.contains('.tab-bar button', 'Filter by area').click();
+    cy.get('.area-filter-menu input[value="Metal"]').check();
+    cy.get('h1').click();
+
+    cy.get('header').then(($header) => {
+      const header = box($header[0]);
+      cy.get('.filter-chips-row').then(($chips) => {
+        const chips = box($chips[0]);
+        cy.get('.tab-bar').then(($bar) => {
+          const bar = box($bar[0]);
+          // Active chips get a dedicated row between the title and the tabs.
+          expect(chips.top).to.be.at.least(header.bottom - 1);
+          expect(chips.bottom).to.be.at.most(bar.top + 1);
         });
       });
     });

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from .config import as_bool, as_csv, get_config
 from .db import list_upcoming_reservations, mark_reminder_sent, parse_dt
@@ -12,10 +13,16 @@ from .gmail import send_via_gmail_api
 
 log = logging.getLogger(__name__)
 UTC = timezone.utc
+EASTERN = ZoneInfo("America/New_York")
 
 
 def _fmt_time(value: str | None) -> str:
-    return value or "(unknown)"
+    """Render a reservation timestamp in Protohaven's Eastern timezone."""
+    dt = parse_dt(value)
+    if dt is None:
+        return "(unknown)"
+    local = dt.astimezone(EASTERN)
+    return local.strftime("%b %-d, %Y %-I:%M %p %Z")
 
 
 def send_email(to: str, subject: str, body: str) -> bool:
