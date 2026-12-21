@@ -731,9 +731,15 @@ describe('reservations app', () => {
     cy.get('#form-date').should('have.value', startKey);
   });
 
-  it('opens a larger tool photo when a thumbnail is clicked', () => {
+  it('opens a larger tool photo with tutorial and history links', () => {
     cy.intercept('GET', '**/tool-images/*.png', { body: tinyPng() });
-    mountApp({ hash: 'calendar', resources: resourcesWithImages });
+    const resources = () =>
+      resourcesWithImages().map((r) =>
+        r.resourceId === 3
+          ? { ...r, imageUrl: 'https://cdn.example.test/tool-images/band-saw.png' }
+          : r
+      );
+    mountApp({ hash: 'calendar', resources });
     openNewReservationModal();
     cy.get('input[type="checkbox"][value="1"]').scrollIntoView().check();
 
@@ -746,17 +752,35 @@ describe('reservations app', () => {
       .should('have.attr', 'src')
       .and('contain', 'table-saw.png');
     cy.contains('.photo-lightbox-name', 'Table Saw').should('be.visible');
+    cy.get('.photo-lightbox a.tutorial-link')
+      .should('have.attr', 'href', 'https://learn.example.org/table-saw')
+      .and('have.attr', 'target', '_blank');
+    // Table Saw has no maintenance history link in the fixtures.
+    cy.get('.photo-lightbox a.history-link').should('not.exist');
 
     // Escape closes only the lightbox; the reservation form stays open.
     cy.get('body').type('{esc}');
     cy.get('.photo-lightbox').should('not.exist');
     cy.contains('.modal-title', 'New reservation').should('be.visible');
 
+    // A tool with both links shows each of them.
+    cy.get('input[type="checkbox"][value="3"]').scrollIntoView().check();
+    cy.contains('.selected-tool', 'Band Saw').find('button.selected-tool-thumb').click();
+    cy.get('.photo-lightbox a.tutorial-link').should(
+      'have.attr',
+      'href',
+      'https://learn.example.org/band-saw'
+    );
+    cy.get('.photo-lightbox a.history-link').should(
+      'have.attr',
+      'href',
+      'https://example.com/history/band-saw'
+    );
+
     // Clicking outside the photo closes it too.
-    cy.contains('.selected-tool', 'Table Saw').find('button.selected-tool-thumb').click();
-    cy.get('.photo-lightbox').should('be.visible');
     cy.get('.photo-lightbox').click('topLeft');
     cy.get('.photo-lightbox').should('not.exist');
+    cy.contains('.modal-title', 'New reservation').should('be.visible');
   });
 
   it('shows the tool Status Message instead of the colour in the add/edit modal', () => {

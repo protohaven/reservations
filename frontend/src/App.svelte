@@ -1072,7 +1072,12 @@
   function openLightbox(resource) {
     const url = String(resource?.imageUrl || '').trim();
     if (!url) return;
-    lightbox = { name: resource?.name || 'Tool', url };
+    lightbox = {
+      name: resource?.name || 'Tool',
+      url,
+      tutorialUrl: tutorialLink(resource),
+      historyUrl: historyLink(resource)
+    };
   }
 
   function closeLightbox() {
@@ -1605,9 +1610,27 @@
       >
         <div class="photo-lightbox-panel" on:click|stopPropagation>
           <img class="photo-lightbox-image" src={lightbox.url} alt={lightbox.name} />
-          <div class="d-flex align-items-center justify-content-between gap-3 mt-2">
+          <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mt-2">
             <strong class="photo-lightbox-name">{lightbox.name}</strong>
-            <button type="button" class="btn btn-sm btn-light" on:click={closeLightbox}>Close</button>
+            <div class="d-flex flex-wrap align-items-center gap-3">
+              {#if lightbox.tutorialUrl}
+                <a
+                  class="photo-lightbox-link tutorial-link"
+                  href={lightbox.tutorialUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >Tutorial ↗</a>
+              {/if}
+              {#if lightbox.historyUrl}
+                <a
+                  class="photo-lightbox-link history-link"
+                  href={lightbox.historyUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >Maintenance history ↗</a>
+              {/if}
+              <button type="button" class="btn btn-sm btn-light" on:click={closeLightbox}>Close</button>
+            </div>
           </div>
         </div>
       </div>
@@ -1763,6 +1786,9 @@
     border-radius: 0.375rem;
   }
   .photo-lightbox-name { color: #fff; }
+  .photo-lightbox-link { color: #cfe9f2; font-weight: 600; }
+  .photo-lightbox-link:hover,
+  .photo-lightbox-link:focus-visible { color: #fff; }
   .selected-tool-status { text-align: center; color: #6c757d; font-size: 0.85rem; }
   .selected-tool-action { justify-self: end; }
   .tutorial-link { display: inline-flex; color: #0b5c72; }
