@@ -132,6 +132,9 @@ class ResourceCache:
             if not resource:
                 return None
             resource["statusId"] = int(status_id)
+            # Keep the colour state in sync with the numeric status so the
+            # admin Resources tab never shows a mismatched badge.
+            resource["status"] = "green" if int(status_id) == 1 else "red"
         return self.get_resource(resource_id)
 
     def grouped_by_area(self) -> dict[str, list[dict[str, Any]]]:

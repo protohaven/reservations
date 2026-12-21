@@ -91,6 +91,12 @@ Key sections:
 - `email/*` — reminder/cancellation delivery (`console` or `gmail`; see [Email setup (Gmail API)](#email-setup-gmail-api))
 - `airtable/*` — Airtable base/token/table/field mapping and refresh interval
 
+Only tools marked reservable in the tools table (the
+`airtable/fields/tools/reservable` field, `Reservable` by default) are loaded
+into the resource cache. A tool that loses its reservable flag is removed from
+the cache on the next refresh, and each tool's status is mirrored as its
+red/green/yellow colour state.
+
 For production, set `AUTH_DEV_MODE=false` and configure `oidc/issuer`,
 `oidc/client_id`, `oidc/client_secret`, and `oidc/redirect_uri`. Add the same
 client/redirect URI to `~/protohaven_api/config.yaml` under `oidc/clients`.
