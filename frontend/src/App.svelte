@@ -487,7 +487,10 @@
   async function loadReservations() {
     const params = new URLSearchParams();
     const range = reservationWindow();
-    params.set('mine', allReservations ? '0' : '1');
+    // The calendar always shows every reservation and mutes other members'
+    // bookings; only the list view has an opt-in "show all" toggle.
+    const showAll = tab === 'calendar' ? true : allReservations;
+    params.set('mine', showAll ? '0' : '1');
     params.set('start', range.start);
     params.set('end', range.end);
     const data = await api.get(`/api/reservations?${params.toString()}`);
@@ -548,6 +551,15 @@
 
   function jumpToToday() {
     setListAnchor(isoDate(new Date()));
+  }
+
+  function clusterBelongsToMe(cluster) {
+    const myId = String(me?.id || me?.sub || '');
+    const clusterId = String(cluster?.userId || cluster?.user?.id || '');
+    if (myId && clusterId) return myId === clusterId;
+    const myEmail = String(me?.email || '').toLowerCase();
+    const clusterEmail = String(cluster?.user?.email || '').toLowerCase();
+    return Boolean(myEmail) && myEmail === clusterEmail;
   }
 
   function clusterHasFocus(cluster) {
@@ -816,7 +828,7 @@
               <div class="day-number">{cell.date.getDate()}</div>
               <div class="day-reservations">
                 {#each cell.clusters.slice(0, 3) as cluster}
-                  <button class="cal-event" style={`background:${calendarBackground(cluster.reservations[0]?.resource?.color)}`} title={`${cluster.title} — click to view in reservations list`} on:click|stopPropagation={() => openInList(cluster.reservations[0])}>
+                  <button class="cal-event" class:not-mine={!clusterBelongsToMe(cluster)} style={`background:${calendarBackground(cluster.reservations[0]?.resource?.color)}`} title={`${cluster.title} — click to view in reservations list`} on:click|stopPropagation={() => openInList(cluster.reservations[0])}>
                     {fmtTime(cluster.startDate)} {cluster.title}
                     {#if cluster.reservations.length > 1}<span class="badge rounded-pill text-bg-light ms-1">{cluster.reservations.length}</span>{/if}
                   </button>
@@ -830,12 +842,6 @@
             </div>
           {/each}
         </div>
-        {#if admin}
-          <div class="form-check mt-3">
-            <input class="form-check-input" type="checkbox" id="show-all" bind:checked={allReservations} on:change={loadReservations} />
-            <label class="form-check-label" for="show-all">Show all reservations</label>
-          </div>
-        {/if}
       </section>
     {:else if tab === 'list'}
       <section class="card shadow-sm p-3">
@@ -1177,6 +1183,10 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+  .cal-event.not-mine {
+    filter: grayscale(1);
+    opacity: 0.55;
   }
   .more {
     border: 0;

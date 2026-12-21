@@ -389,6 +389,28 @@ describe('reservations app', () => {
       });
   });
 
+  it('mutes other members\' calendar events instead of toggling a show-all checkbox', () => {
+    mountApp({ hash: 'calendar' });
+
+    cy.get('#show-all').should('not.exist');
+    cy.contains('label', 'Show all reservations').should('not.exist');
+    cy.contains('button.cal-event', 'Grace Hopper')
+      .should('have.class', 'not-mine')
+      .invoke('css', 'filter')
+      .should('contain', 'grayscale');
+    cy.contains('button.cal-event', 'Ada Lovelace').should('not.have.class', 'not-mine');
+
+    // The calendar now always asks for every reservation.
+    cy.intercept('GET', '**/api/reservations*', {
+      body: { reservations: reservationFixtures() }
+    }).as('calendarReservations');
+    cy.contains('button', 'Next ›').click();
+    cy.wait('@calendarReservations').then((interception) => {
+      const params = new URL(interception.request.url).searchParams;
+      expect(params.get('mine')).to.equal('0');
+    });
+  });
+
   it('shows tool colour status in the resources tab', () => {
     mountApp({ hash: 'admin' });
 
