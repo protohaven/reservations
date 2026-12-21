@@ -849,9 +849,8 @@
   // The wording behind the colour state and the colour name are fallbacks.
   function statusText(resource) {
     const message = String(resource?.statusMessage || '').trim();
-    if (message) return message;
-    const text = String(resource?.statusText || '').trim();
-    return text || statusName(resource);
+    const text = message || String(resource?.statusText || '').trim() || statusName(resource);
+    return text.length > 160 ? `${text.slice(0, 159).trimEnd()}\u2026` : text;
   }
 
   function tutorialLink(resource) {
@@ -1441,29 +1440,37 @@
               <ul class="selected-tools list-unstyled mb-0">
                 {#each selectedAreaResources as r (r.resourceId)}
                   {@const tutorialUrl = tutorialLink(r)}
+                  {@const historyUrl = historyLink(r)}
                   <li class="selected-tool">
-                    <span class="selected-tool-name">
-                      {#if r.imageUrl}
-                        <button
-                          type="button"
-                          class="selected-tool-thumb"
-                          title={`View ${r.name} photo`}
-                          aria-label={`View ${r.name} photo`}
-                          on:click|stopPropagation={() => openLightbox(r)}
-                        >
-                          <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
-                        </button>
-                      {/if}
-                      <span>
-                        <strong>{r.name}</strong>
-                        {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
+                    <div class="selected-tool-main">
+                      <span class="selected-tool-name">
+                        {#if r.imageUrl}
+                          <button
+                            type="button"
+                            class="selected-tool-thumb"
+                            title={`View ${r.name} photo`}
+                            aria-label={`View ${r.name} photo`}
+                            on:click|stopPropagation={() => openLightbox(r)}
+                          >
+                            <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                          </button>
+                        {/if}
+                        <span class="selected-tool-label">
+                          <strong>{r.name}</strong>
+                          {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
+                        </span>
                       </span>
-                    </span>
-                    <span class="selected-tool-status">{statusText(r)}</span>
+                      <span class="selected-tool-status">{statusText(r)}</span>
+                    </div>
                     <span class="selected-tool-action">
                       {#if tutorialUrl}
                         <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
                           <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
+                        </a>
+                      {/if}
+                      {#if historyUrl}
+                        <a class="history-link" href={historyUrl} target="_blank" rel="noreferrer" title={`${r.name} maintenance history`} aria-label={`${r.name} maintenance history`}>
+                          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"/><path d="M12 7v5l3 2"/></svg>
                         </a>
                       {/if}
                     </span>
@@ -1501,30 +1508,38 @@
               <ul class="selected-tools list-unstyled mb-0">
                 {#each selectedResources as r (r.resourceId)}
                   {@const tutorialUrl = tutorialLink(r)}
+                  {@const historyUrl = historyLink(r)}
                   <li class="selected-tool">
-                    <span class="selected-tool-name">
-                      {#if r.imageUrl}
-                        <button
-                          type="button"
-                          class="selected-tool-thumb"
-                          title={`View ${r.name} photo`}
-                          aria-label={`View ${r.name} photo`}
-                          on:click|stopPropagation={() => openLightbox(r)}
-                        >
-                          <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
-                        </button>
-                      {/if}
-                      <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
-                      <span>
-                        <strong>{r.name}</strong>
-                        {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
+                    <div class="selected-tool-main">
+                      <span class="selected-tool-name">
+                        {#if r.imageUrl}
+                          <button
+                            type="button"
+                            class="selected-tool-thumb"
+                            title={`View ${r.name} photo`}
+                            aria-label={`View ${r.name} photo`}
+                            on:click|stopPropagation={() => openLightbox(r)}
+                          >
+                            <img class="selected-tool-image" src={r.imageUrl} alt={r.name} />
+                          </button>
+                        {/if}
+                        <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
+                        <span class="selected-tool-label">
+                          <strong>{r.name}</strong>
+                          {#if r.area}<div class="text-muted small">{r.area}</div>{/if}
+                        </span>
                       </span>
-                    </span>
-                    <span class="selected-tool-status">{statusText(r)}</span>
+                      <span class="selected-tool-status">{statusText(r)}</span>
+                    </div>
                     <span class="selected-tool-action">
                       {#if tutorialUrl}
                         <a class="tutorial-link" href={tutorialUrl} target="_blank" rel="noreferrer" title={`${r.name} tutorial`} aria-label={`${r.name} tutorial`}>
                           <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783"/></svg>
+                        </a>
+                      {/if}
+                      {#if historyUrl}
+                        <a class="history-link" href={historyUrl} target="_blank" rel="noreferrer" title={`${r.name} maintenance history`} aria-label={`${r.name} maintenance history`}>
+                          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"/><path d="M12 7v5l3 2"/></svg>
                         </a>
                       {/if}
                     </span>
@@ -1738,14 +1753,21 @@
   .selected-tools { display: flex; flex-direction: column; gap: 0.5rem; }
   .selected-tool {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 0.75rem;
     border: 1px solid #dee2e6;
     border-radius: 0.375rem;
     padding: 0.5rem;
   }
+  .selected-tool-main {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+  }
   .selected-tool-name { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
+  .selected-tool-label { min-width: 0; overflow-wrap: anywhere; }
   .selected-tool-thumb {
     border: 0;
     padding: 0;
@@ -1790,11 +1812,24 @@
   .photo-lightbox-link { color: #cfe9f2; font-weight: 600; }
   .photo-lightbox-link:hover,
   .photo-lightbox-link:focus-visible { color: #fff; }
-  .selected-tool-status { text-align: center; color: #6c757d; font-size: 0.85rem; }
-  .selected-tool-action { justify-self: end; }
-  .tutorial-link { display: inline-flex; color: #0b5c72; }
+  .selected-tool-status {
+    color: #6c757d;
+    font-size: 0.85rem;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+  .selected-tool-action {
+    justify-self: end;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .tutorial-link,
+  .history-link { display: inline-flex; color: #0b5c72; }
   .tutorial-link:hover,
-  .tutorial-link:focus-visible { color: #063a4a; }
+  .tutorial-link:focus-visible,
+  .history-link:hover,
+  .history-link:focus-visible { color: #063a4a; }
   .calendar-view { position: relative; }
   .calendar-loading {
     position: absolute;

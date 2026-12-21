@@ -607,22 +607,36 @@ describe('reservations app', () => {
     cy.contains('.selected-tool', 'Band Saw')
       .find('a.tutorial-link')
       .should('have.attr', 'href', 'https://learn.example.org/band-saw');
-    // Planer has no tutorial URL, so no icon is shown for it.
+    // Maintenance history gets its own icon beside the tutorial doc icon.
+    cy.contains('.selected-tool', 'Band Saw')
+      .find('a.history-link')
+      .should('have.attr', 'href', 'https://example.com/history/band-saw')
+      .and('have.attr', 'aria-label', 'Band Saw maintenance history');
+    cy.contains('.selected-tool', 'Table Saw').find('a.history-link').should('not.exist');
+    // Planer has neither a tutorial nor a history URL, so no icon is shown.
     cy.contains('.selected-tool', 'Planer').find('a.tutorial-link').should('not.exist');
+    cy.contains('.selected-tool', 'Planer').find('a.history-link').should('not.exist');
+
+    cy.contains('.selected-tool', 'Band Saw').then(($row) => {
+      const doc = $row.find('a.tutorial-link')[0].getBoundingClientRect();
+      const history = $row.find('a.history-link')[0].getBoundingClientRect();
+      const row = $row[0].getBoundingClientRect();
+      // History icon sits to the right of the doc icon, still inside the row.
+      expect(history.left).to.be.greaterThan(doc.right - 1);
+      expect(history.right).to.be.at.most(row.right);
+    });
 
     cy.contains('.selected-tool', 'Table Saw').then(($row) => {
       const row = $row[0].getBoundingClientRect();
       const name = $row.find('.selected-tool-name')[0].getBoundingClientRect();
       const status = $row.find('.selected-tool-status')[0].getBoundingClientRect();
       const link = $row.find('a.tutorial-link')[0].getBoundingClientRect();
-      // Status is centred in the row and the tutorial icon floats right.
-      expect((status.left + status.right) / 2).to.be.closeTo(
-        (row.left + row.right) / 2,
-        3
-      );
-      expect(status.left).to.be.greaterThan(name.right - 1);
+      // Status sits below the tool name in the same column, and the tutorial
+      // icon floats at the right edge of the row.
+      expect(status.top).to.be.greaterThan(name.bottom - 1);
+      expect(status.left).to.be.closeTo(name.left, 2);
       expect(link.right).to.be.closeTo(row.right - 8, 4);
-      expect(link.left).to.be.greaterThan(status.right - 1);
+      expect(link.left).to.be.greaterThan(name.right - 1);
     });
 
     cy.viewport(1280, 720);
@@ -830,6 +844,37 @@ describe('reservations app', () => {
       .scrollIntoView()
       .find('.selected-tool-status')
       .should('have.text', 'Blade guard is off');
+
+    cy.viewport(1280, 720);
+  });
+
+  it('wraps long Status Messages under the tool name and truncates them', () => {
+    cy.viewport(900, 900);
+    const longMessage =
+      'Blade guard is off, the fence is misaligned, the motor makes a grinding noise, ' +
+      'the dust collection hose is cracked, and the table needs a coat of paste wax ' +
+      'before anyone uses this saw again.';
+    const resources = () =>
+      resourcesFixture().map((r) =>
+        r.resourceId === 1 ? { ...r, statusMessage: longMessage } : r
+      );
+    mountApp({ hash: 'calendar', resources });
+    openNewReservationModal();
+
+    cy.get('input[type="checkbox"][value="1"]').scrollIntoView().check();
+    const expected = `${longMessage.slice(0, 159).trimEnd()}\u2026`;
+    cy.contains('.selected-tool', 'Table Saw').then(($row) => {
+      const status = $row.find('.selected-tool-status');
+      expect(status.text()).to.eq(expected);
+      const row = $row[0].getBoundingClientRect();
+      const name = $row.find('.selected-tool-name')[0].getBoundingClientRect();
+      const box = status[0].getBoundingClientRect();
+      // The wrapped status stays inside the row, below the name, and never
+      // reaches into the tutorial icon column.
+      expect(box.top).to.be.greaterThan(name.bottom - 1);
+      expect(box.right).to.be.at.most(row.right);
+      expect(box.width).to.be.at.most(row.width);
+    });
 
     cy.viewport(1280, 720);
   });
