@@ -306,6 +306,16 @@
     return rank === -1 ? RESOURCE_STATE_ORDER.length : rank;
   }
 
+  function groupResourcesByArea(items) {
+    const groups = new Map();
+    for (const resource of items) {
+      const area = String(resource.area || '').trim() || 'No area';
+      if (!groups.has(area)) groups.set(area, { area, items: [] });
+      groups.get(area).items.push(resource);
+    }
+    return [...groups.values()];
+  }
+
   function sortResourcesByArea(items) {
     const areaKey = (resource) => String(resource.area || '').trim() || '\uffff';
     return [...items].sort((a, b) => {
@@ -564,6 +574,12 @@
         ? sortResourcesByArea(resources)
         : sortToolsByName(resources);
   $: toolFilterOptions = sortToolsByName(resources);
+  // "Sort by area" groups the tools table under area section headers instead
+  // of repeating the area in its own column.
+  $: groupedByArea = resourceSort === 'area';
+  $: resourceAreaGroups = groupedByArea
+    ? groupResourcesByArea(sortedResources)
+    : [{ area: '', items: sortedResources }];
   // Follow the form's date (default, edited reservation, typed input) so the
   // embedded picker always opens on the selected month.
   $: if (form.date && form.date !== pickerSyncedDate) {
@@ -1762,31 +1778,41 @@
             <thead>
               <tr>
                 <th>Name</th>
-                <th>Area</th>
+                {#if !groupedByArea}<th>Area</th>{/if}
                 <th>Tool code</th>
                 <th>Status</th>
               </tr>
             </thead>
             <tbody>
-              {#each sortedResources as r}
-                <tr>
-                  <td>
-                    <button
-                      type="button"
-                      class="tool-filter-link"
-                      title={`Show reservations for ${r.name}`}
-                      on:click={() => showToolReservations(r)}
-                    >{r.name}</button>
-                  </td>
-                  <td>{r.area || ''}</td>
-                  <td>{r.toolCode || ''}</td>
-                  <td>
-                    <span class="d-inline-flex align-items-center gap-2">
-                      <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
-                      <span class="status-label">{statusName(r)}</span>
-                    </span>
-                  </td>
-                </tr>
+              {#each resourceAreaGroups as group (group.area || 'all')}
+                {#if groupedByArea}
+                  <tr class="area-section-row">
+                    <th colspan="3">
+                      {group.area}
+                      <span class="text-muted fw-normal small ms-2">{group.items.length} tool(s)</span>
+                    </th>
+                  </tr>
+                {/if}
+                {#each group.items as r (r.resourceId ?? r.name)}
+                  <tr>
+                    <td>
+                      <button
+                        type="button"
+                        class="tool-filter-link"
+                        title={`Show reservations for ${r.name}`}
+                        on:click={() => showToolReservations(r)}
+                      >{r.name}</button>
+                    </td>
+                    {#if !groupedByArea}<td>{r.area || ''}</td>{/if}
+                    <td>{r.toolCode || ''}</td>
+                    <td>
+                      <span class="d-inline-flex align-items-center gap-2">
+                        <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
+                        <span class="status-label">{statusName(r)}</span>
+                      </span>
+                    </td>
+                  </tr>
+                {/each}
               {/each}
             </tbody>
           </table>
@@ -1798,6 +1824,11 @@
 
 <style>
   .resource-sort { width: 10rem; }
+  .area-section-row th {
+    background: #f1f6f8;
+    color: #0b5c72;
+    font-weight: 600;
+  }
   .tool-filter-link {
     border: 0;
     background: none;

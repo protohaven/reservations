@@ -1063,12 +1063,29 @@ describe('reservations app', () => {
     });
 
     cy.get('#resource-sort').select('area').should('have.value', 'area');
+    // Sorting by area drops the Area column and groups rows under area headers.
+    cy.get('table thead th').should('have.length', 3).then(($heads) => {
+      expect(toolNames($heads)).to.deep.equal(['Name', 'Tool code', 'Status']);
+    });
     cy.get('table tbody tr td:first-child').should(($cells) => {
       // Metal before Woodshop, alphabetically within each area.
       expect(toolNames($cells)).to.deep.equal(['Old Mill', 'Band Saw', 'Planer', 'Table Saw']);
     });
+    cy.get('table tbody tr.area-section-row').should(($rows) => {
+      expect([...$rows].map((row) => row.querySelector('th').textContent.trim())).to.deep.equal([
+        'Metal 1 tool(s)',
+        'Woodshop 3 tool(s)'
+      ]);
+    });
+    cy.get('table tbody tr:not(.area-section-row)').should('have.length', 4).then(($rows) => {
+      // Rows are three cells wide and no longer repeat the area.
+      expect([...$rows].map((row) => row.querySelectorAll('td').length)).to.deep.equal([3, 3, 3, 3]);
+      expect(toolNames($rows.map((_, row) => row.cells[1]))).to.deep.equal(['OM1', 'BS1', 'PL1', 'TS1']);
+    });
 
     cy.get('#resource-sort').select('state').should('have.value', 'state');
+    cy.get('table thead th').should('have.length', 4);
+    cy.get('table tbody tr.area-section-row').should('not.exist');
     cy.get('table tbody tr td:first-child').should(($cells) => {
       // Red, then Yellow, then Green, alphabetically within each state.
       expect(toolNames($cells)).to.deep.equal(['Old Mill', 'Band Saw', 'Planer', 'Table Saw']);
