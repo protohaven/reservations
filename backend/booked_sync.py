@@ -68,14 +68,26 @@ def fetch_booked_reservations(
         "startDateTime": window_start.astimezone(UTC).isoformat(),
         "endDateTime": window_end.astimezone(UTC).isoformat(),
     }
+    url = _reservations_url()
     resp = requests.get(
-        _reservations_url(),
+        url,
         headers=_headers(),
         params=params,
         timeout=30,
     )
+    if resp.status_code == 404:
+        raise RuntimeError(
+            f"Booked API returned 404 for {url}; check booked/sync/base_url "
+            "(Booked's REST API lives under /Web/Services/)"
+        )
     resp.raise_for_status()
-    payload = resp.json()
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise RuntimeError(
+            f"Booked API did not return JSON from {url}: "
+            f"{resp.text.strip()[:200]!r}; check booked/sync/base_url"
+        ) from exc
     raw = payload.get("reservations") if isinstance(payload, dict) else None
     if not isinstance(raw, list):
         raise RuntimeError("Booked API response did not include a reservations list")

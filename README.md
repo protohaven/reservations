@@ -95,6 +95,11 @@ For production, set `AUTH_DEV_MODE=false` and configure `oidc/issuer`,
 `oidc/client_id`, `oidc/client_secret`, and `oidc/redirect_uri`. Add the same
 client/redirect URI to `~/protohaven_api/config.yaml` under `oidc/clients`.
 
+`oidc/redirect_uri` must be this app's callback route,
+`https://<host>/auth/callback`. The provider sends the browser back there with
+`code` and `state`; if it points at any other path the app has no route for it
+and the visitor gets a 404 instead of a session.
+
 ## Email setup (Gmail API)
 
 Outgoing mail (reservation reminders and cancellation notices) defaults to the
@@ -229,6 +234,7 @@ To mirror reservations from a legacy Booked Scheduler instance, configure:
 booked:
   sync:
     enabled: true
+    # Booked's REST API root (not the bare host, and no index.php).
     base_url: https://reserve.protohaven.org/Web/Services/
     interval_seconds: 1800
     jitter_seconds: 120
