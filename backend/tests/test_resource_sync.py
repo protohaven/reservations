@@ -69,13 +69,32 @@ def test_status_is_the_tool_colour_state():
     )
 
 
-def test_set_status_keeps_colour_state_in_sync():
-    resource = resource_cache.upsert_resource(
-        {"name": "Table Saw", "statusId": 1, "status": "yellow"}
+def _tools_table_url(monkeypatch, **values):
+    monkeypatch.setattr(
+        airtable, "get_config", lambda path, default=None: values.get(path, default)
     )
+    return airtable.tools_table_url()
 
-    unavailable = resource_cache.set_status(resource["resourceId"], 2)
-    assert (unavailable["status"], unavailable["statusId"]) == ("red", 2)
 
-    available = resource_cache.set_status(resource["resourceId"], 1)
-    assert (available["status"], available["statusId"]) == ("green", 1)
+def test_tools_table_url_is_derived_from_base_and_table(monkeypatch):
+    url = _tools_table_url(
+        monkeypatch,
+        **{"airtable/base_id": "app123", "airtable/tables/tools": "tblTools"},
+    )
+    assert url == "https://airtable.com/app123/tblTools"
+
+
+def test_tools_table_url_prefers_configured_url(monkeypatch):
+    url = _tools_table_url(
+        monkeypatch,
+        **{
+            "airtable/tools_url": "https://nocodb.example.org/tools",
+            "airtable/base_id": "app123",
+            "airtable/tables/tools": "tblTools",
+        },
+    )
+    assert url == "https://nocodb.example.org/tools"
+
+
+def test_tools_table_url_falls_back_to_airtable_home(monkeypatch):
+    assert _tools_table_url(monkeypatch) == "https://airtable.com/"

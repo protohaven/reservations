@@ -95,7 +95,10 @@ Only tools marked reservable in the tools table (the
 `airtable/fields/tools/reservable` field, `Reservable` by default) are loaded
 into the resource cache. A tool that loses its reservable flag is removed from
 the cache on the next refresh, and each tool's status is mirrored as its
-red/green/yellow colour state.
+red/green/yellow colour state. The admin Resources tab is read-only: it links
+to `airtable/tools_url` (`AIRTABLE_TOOLS_URL`, derived from `airtable/base_id`
+and `airtable/tables/tools`, falling back to `https://airtable.com/`) for
+editing tools.
 
 For production, set `AUTH_DEV_MODE=false` and configure `oidc/issuer`,
 `oidc/client_id`, `oidc/client_secret`, and `oidc/redirect_uri`. Add the same

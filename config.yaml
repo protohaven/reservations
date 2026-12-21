@@ -103,6 +103,9 @@ airtable:
   enabled: ${AIRTABLE_ENABLED:-false}
   token: ${AIRTABLE_TOKEN:-}
   base_id: ${AIRTABLE_BASE_ID:-}
+  # Admin "edit tools" link in the Resources tab; derived from base_id and
+  # tables/tools when unset.
+  tools_url: ${AIRTABLE_TOOLS_URL:-}
   tables:
     areas: ${AIRTABLE_AREAS_TABLE:-}
     tools: ${AIRTABLE_TOOLS_TABLE:-}

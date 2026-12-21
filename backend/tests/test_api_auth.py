@@ -92,3 +92,8 @@ def test_root_redirects_anonymous_visitors_to_oidc_in_production(client, monkeyp
 def test_root_still_renders_dev_login_when_dev_mode(client):
     resp = client.get("/")
     assert resp.status_code == 200
+
+
+def test_config_exposes_tools_table_link(client):
+    data = client.get("/api/config").get_json()
+    assert data["resourceAdminUrl"] == "https://airtable.com/"

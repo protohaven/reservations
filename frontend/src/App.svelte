@@ -709,17 +709,6 @@
     window.scrollTo(0, 0);
   }
 
-  async function toggleResource(resource) {
-    try {
-      const available = Number(resource.statusId) !== 1;
-      await api.post(`/api/admin/resources/${resource.resourceId}/status`, { available });
-      await loadResources();
-      message = `${resource.name} is now ${available ? 'available' : 'unavailable'}`;
-    } catch (e) {
-      error = e.message;
-    }
-  }
-
   onMount(() => {
     syncTabFromHash();
     window.addEventListener('hashchange', syncTabFromHash);
@@ -1068,10 +1057,14 @@
       </section>
     {:else if tab === 'admin' && admin}
       <section class="card shadow-sm p-3">
-        <div class="d-flex justify-content-between align-items-center mb-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
           <h2 class="h4 mb-0">Resources</h2>
           <span class="text-muted">{resources.length} resource(s)</span>
         </div>
+        <p class="text-muted small mb-3">
+          Tool availability is managed in Airtable.
+          <a href={config?.resourceAdminUrl || 'https://airtable.com/'} target="_blank" rel="noreferrer" class="edit-tools-link">Edit tools in Airtable ↗</a>
+        </p>
         <div class="table-responsive">
           <table class="table table-hover align-middle">
             <thead>
@@ -1080,7 +1073,6 @@
                 <th>Area</th>
                 <th>Tool code</th>
                 <th>Status</th>
-                <th></th>
               </tr>
             </thead>
             <tbody>
@@ -1094,11 +1086,6 @@
                       <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
                       <span class="status-label">{statusName(r)}</span>
                     </span>
-                  </td>
-                  <td class="text-end">
-                    <button class="btn btn-sm btn-outline-secondary" on:click={() => toggleResource(r)}>
-                      {Number(r.statusId) === 1 ? 'Mark unavailable' : 'Mark available'}
-                    </button>
                   </td>
                 </tr>
               {/each}

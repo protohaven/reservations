@@ -10,6 +10,7 @@ import jwt
 import requests
 from flask import Blueprint, abort, jsonify, redirect, request, session, url_for
 
+from .adapters.airtable import tools_table_url
 from .config import as_bool, as_csv, get_config
 
 bp = Blueprint("auth", __name__)
@@ -149,6 +150,7 @@ def client_config():
             "oidcEnabled": oidc_enabled() and not dev_mode_enabled,
             "devMode": dev_mode_enabled,
             "loggedIn": bool(session.get("user")),
+            "resourceAdminUrl": tools_table_url(),
             "businessHours": {
                 "start": int(get_config("reservations/business_hours/start", 10)),
                 "end": int(get_config("reservations/business_hours/end", 22)),

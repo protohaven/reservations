@@ -24,6 +24,18 @@ def db_mode() -> str:
     return str(get_config("general/db_mode", "nocodb")).strip().lower()
 
 
+def tools_table_url() -> str:
+    """Return the table URL admins use to edit tools outside this app."""
+    configured = str(get_config("airtable/tools_url") or "").strip()
+    if configured:
+        return configured
+    base_id = str(get_config("airtable/base_id") or "").strip()
+    table = str(get_config("airtable/tables/tools") or "").strip()
+    if base_id and table:
+        return f"https://airtable.com/{base_id}/{table}"
+    return "https://airtable.com/"
+
+
 def _airtable_headers() -> dict[str, str]:
     return {
         "Authorization": f"Bearer {get_config('airtable/token')}",

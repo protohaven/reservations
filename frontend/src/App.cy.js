@@ -186,6 +186,7 @@ function mountApp({ loggedIn = true, admin = true, hash = 'calendar', reservatio
       oidcEnabled: false,
       devMode: true,
       loggedIn,
+      resourceAdminUrl: 'https://airtable.com/appTest/tblTools',
       businessHours: BUSINESS_HOURS
     }
   }).as('config');
@@ -395,6 +396,17 @@ describe('reservations app', () => {
     cy.contains('tbody tr', 'Band Saw').find('.status-dot').should('have.class', 'dot-yellow');
     cy.contains('tbody tr', 'Band Saw').contains('.status-label', 'Yellow');
     cy.contains('tbody tr', 'Old Mill').contains('.status-label', 'Red');
+  });
+
+  it('links to Airtable instead of toggling tools in the resources tab', () => {
+    mountApp({ hash: 'admin' });
+
+    cy.contains('a.edit-tools-link', 'Edit tools in Airtable')
+      .should('have.attr', 'href', 'https://airtable.com/appTest/tblTools')
+      .and('have.attr', 'target', '_blank');
+    cy.get('tbody button').should('not.exist');
+    cy.contains('mark unavailable').should('not.exist');
+    cy.get('table thead th').should('have.length', 4);
   });
 
   it('supports back/forward navigation between tabs', () => {
