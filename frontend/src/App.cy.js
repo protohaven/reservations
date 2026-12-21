@@ -1211,6 +1211,49 @@ describe('reservations app', () => {
     cy.get('.tool-filter-menu input[value="3"]').should('be.checked');
   });
 
+  it('filters reservations by clicking an area section header in the Tools tab', () => {
+    const metalBooking = reservationFixture({
+      referenceNumber: 'METAL1',
+      resourceId: 4,
+      userId: 'user-2',
+      user: { id: 'user-2', email: 'grace@example.org', name: 'Grace Hopper' },
+      title: 'Metal Worker',
+      startDate: localIso(futureDay(1), 14, 0),
+      endDate: localIso(futureDay(1), 16, 0),
+      resource: { ...resourceSnapshot(4), resourceId: 4 }
+    });
+    mountApp({
+      hash: 'resources',
+      reservations: () => [...reservationFixtures(), metalBooking]
+    });
+
+    cy.get('#resource-sort').select('area:asc');
+    cy.get('table tbody tr.area-section-row th').should('have.length', 2);
+
+    // Tool rows sit slightly to the right of the area section headers.
+    cy.contains('table tbody tr.area-section-row', 'Metal').then(($header) => {
+      const headerPad = parseFloat(getComputedStyle($header.find('th')[0]).paddingLeft);
+      cy.contains('table tbody tr.area-grouped-row', 'Old Mill')
+        .find('td')
+        .first()
+        .should(($cell) => {
+          expect(parseFloat(getComputedStyle($cell[0]).paddingLeft)).to.be.greaterThan(headerPad);
+        });
+    });
+
+    cy.contains('table tbody tr.area-section-row', 'Metal')
+      .find('button.area-filter-link')
+      .click();
+
+    cy.location('hash').should('eq', '#list');
+    cy.get('.nav-tabs .nav-link.active').should('contain', 'Reservations');
+    cy.get('.area-chip').should('have.length', 1).and('contain', 'Metal');
+    cy.contains('tr.reservation-row', 'Metal Worker').should('be.visible');
+    cy.get('tbody').should('not.contain', 'Table Saw');
+    cy.contains('header button', 'Filter by area').click();
+    cy.get('.area-filter-menu input[value="Metal"]').should('be.checked');
+  });
+
   it('supports back/forward navigation between tabs', () => {
     mountApp({ hash: 'list' });
 

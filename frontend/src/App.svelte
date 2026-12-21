@@ -961,6 +961,21 @@
     }
   }
 
+  // Clicking an area section header in the Tools tab applies that area as the
+  // top-level filter and opens the Reservations list. The "No area" bucket
+  // filters on the empty area so tools without one still match.
+  async function showAreaReservations(area) {
+    const label = String(area || '').trim();
+    areaFilter = [label === 'No area' ? '' : label];
+    toolFilterIds = [];
+    listFocusRef = '';
+    if (tab === 'list') {
+      await loadReservations();
+    } else {
+      await setTab('list');
+    }
+  }
+
   function reservationBelongsToMe(reservation) {
     const myId = String(me?.id || me?.sub || '');
     const reservationId = String(reservation?.userId || reservation?.user?.id || '');
@@ -1336,11 +1351,11 @@
         </div>
         {#each areaFilter as name (name)}
           <span class="badge rounded-pill area-chip d-inline-flex align-items-center gap-1">
-            {name}
+            {name || 'No area'}
             <button
               type="button"
               class="chip-remove"
-              aria-label={`Remove ${name} filter`}
+              aria-label={`Remove ${name || 'No area'} filter`}
               on:click={() => toggleAreaFilter(name, false)}
             >×</button>
           </span>
@@ -1839,13 +1854,18 @@
                 {#if groupedByArea}
                   <tr class="area-section-row">
                     <th colspan="3">
-                      {group.area}
+                      <button
+                        type="button"
+                        class="area-filter-link"
+                        title={`Show reservations in ${group.area}`}
+                        on:click={() => showAreaReservations(group.area)}
+                      >{group.area}</button>
                       <span class="text-muted fw-normal small ms-2">{group.items.length} tool(s)</span>
                     </th>
                   </tr>
                 {/if}
                 {#each group.items as r (r.resourceId ?? r.name)}
-                  <tr>
+                  <tr class:area-grouped-row={groupedByArea}>
                     <td>
                       <button
                         type="button"
@@ -1894,6 +1914,21 @@
     color: #0b5c72;
     font-weight: 600;
   }
+  /* Nested rows sit slightly indented under their area section header. */
+  .area-grouped-row td:first-child { padding-left: 1.75rem; }
+  .area-filter-link {
+    border: 0;
+    background: none;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    text-align: left;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .area-filter-link:hover,
+  .area-filter-link:focus-visible { color: #063a4a; }
   .tool-filter-link {
     border: 0;
     background: none;
