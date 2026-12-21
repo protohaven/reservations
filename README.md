@@ -29,6 +29,11 @@ The Reservations list reuses the same timeline below each day's section header,
 with a current-time anchor on today's entry. Hovering a bar, a row label or an
 anchor highlights the matching reservation rows in the list below.
 
+Every signed-in member sees everyone's reservations on the calendar, in the
+list and on the timelines, but only admins (and the owner) see who a booking
+belongs to: for other members the API returns the booking's times and tools
+with the owner's name, email and free-text title/description blanked out.
+
 ## Run with Docker
 
 Start the shared Protohaven NocoDB stack first:

@@ -1,4 +1,46 @@
+from datetime import datetime, timedelta
+
 from backend import auth
+from backend.db import TZ
+
+
+def _login(client, name, email, roles="Member"):
+    resp = client.post(
+        "/auth/dev-login",
+        json={"email": email, "name": name, "roles": roles},
+    )
+    assert resp.status_code == 200
+
+
+def _tomorrow_at(hour, minutes=0):
+    """A business-hours slot tomorrow, inside the member lead-time window."""
+    day = datetime.now(TZ) + timedelta(days=1)
+    return day.replace(hour=hour, minute=minutes, second=0, microsecond=0).isoformat()
+
+
+def _create_resource(client, name="Metal - Welder"):
+    return client.post(
+        "/Resources/",
+        json={
+            "name": name,
+            "statusId": 1,
+            "typeId": "1",
+            "scheduleId": 1,
+            "customAttributes": [{"attributeId": 2, "attributeValue": "Metal"}],
+        },
+    ).get_json()
+
+
+def _book(client, resource, hour=10, minutes=0, **extra):
+    start = _tomorrow_at(hour, minutes)
+    end = (datetime.fromisoformat(start) + timedelta(hours=1)).isoformat()
+    payload = {
+        "resourceId": resource["resourceId"],
+        "startDateTime": start,
+        "endDateTime": end,
+    }
+    payload.update(extra)
+    return client.post("/api/reservations", json=payload)
 
 
 def test_me_requires_login(client):
@@ -18,45 +60,74 @@ def test_dev_login_and_me(client):
     assert resp.get_json()["admin"] is False
 
 
-def test_non_admin_cannot_list_other_users_reservations(client):
-    client.post(
-        "/auth/dev-login",
-        json={"email": "member@example.org", "name": "Member", "roles": "Member"},
-    )
-    admin = client.post(
-        "/auth/dev-login",
-        json={"email": "admin@example.org", "name": "Admin", "roles": "Admin"},
-    )
-    assert admin.status_code == 200
-    # Login as admin again after member login: dev login replaces session.
-    assert client.get("/api/me").get_json()["admin"] is True
-    resource = client.post(
-        "/Resources/",
-        json={
-            "name": "Metal - Welder",
-            "statusId": 1,
-            "typeId": "1",
-            "scheduleId": 1,
-            "customAttributes": [{"attributeId": 2, "attributeValue": "Metal"}],
-        },
-    ).get_json()
-    client.post(
-        "/api/reservations",
-        json={
-            "resourceId": resource["resourceId"],
-            "startDateTime": "2026-03-01T10:00:00",
-            "endDateTime": "2026-03-01T11:00:00",
-            "title": "Admin booking",
-        },
-    )
-    # Switch back to the non-admin user.
-    client.post(
-        "/auth/dev-login",
-        json={"email": "member@example.org", "name": "Member", "roles": "Member"},
-    )
+def test_non_admin_sees_other_members_reservations_without_their_details(client):
+    _login(client, "Admin", "admin@example.org", roles="Admin")
+    resource = _create_resource(client)
+    assert _book(client, resource, 10, title="Admin booking").status_code == 200
+
+    # Member bookings carry the owner's name as their title.
+    _login(client, "Grace Hopper", "grace@example.org")
+    assert _book(client, resource, 12).status_code == 200
+
+    # A different member sees the bookings, but not who made them.
+    _login(client, "Alan Turing", "alan@example.org")
     resp = client.get("/api/reservations?mine=0")
     assert resp.status_code == 200
-    assert resp.get_json()["reservations"] == []
+    rows = resp.get_json()["reservations"]
+    assert len(rows) == 2
+    for row in rows:
+        assert row["userName"] == ""
+        assert row["userEmail"] == ""
+        assert row["user"]["name"] == ""
+        assert row["user"]["firstName"] == ""
+        assert row["user"]["lastName"] == ""
+        assert row["user"]["email"] == ""
+        assert row["user"]["emailAddress"] == ""
+        assert row["title"] == "Reservation"
+        assert row["description"] == ""
+        # The times, tools and owner id still let the UI plot and sort them.
+        assert row["resourceId"] == resource["resourceId"]
+        assert row["startDate"]
+        assert row["userId"]
+
+
+def test_non_admin_still_sees_their_own_details(client):
+    _login(client, "Admin", "admin@example.org", roles="Admin")
+    resource = _create_resource(client)
+    assert _book(client, resource, 10, title="Admin booking").status_code == 200
+
+    _login(client, "Grace Hopper", "grace@example.org")
+    assert _book(client, resource, 12).status_code == 200
+
+    rows = client.get("/api/reservations?mine=0").get_json()["reservations"]
+    assert len(rows) == 2
+    mine = [row for row in rows if row["userName"] == "Grace Hopper"]
+    assert len(mine) == 1
+    assert mine[0]["title"] == "Grace Hopper"
+    assert mine[0]["user"]["email"] == "grace@example.org"
+    # The other member's booking is listed, with their details hidden.
+    other = [row for row in rows if row is not mine[0]]
+    assert len(other) == 1
+    assert other[0]["userName"] == ""
+    assert other[0]["title"] == "Reservation"
+
+    # Asking for only your own bookings narrows the list to them.
+    own_rows = client.get("/api/reservations?mine=1").get_json()["reservations"]
+    assert [row["userName"] for row in own_rows] == ["Grace Hopper"]
+
+
+def test_admin_sees_every_owner_detail(client):
+    _login(client, "Admin", "admin@example.org", roles="Admin")
+    resource = _create_resource(client)
+    assert _book(client, resource, 10, title="Admin booking").status_code == 200
+
+    _login(client, "Grace Hopper", "grace@example.org")
+    assert _book(client, resource, 12).status_code == 200
+
+    _login(client, "Admin", "admin@example.org", roles="Admin")
+    rows = client.get("/api/reservations?mine=0").get_json()["reservations"]
+    assert sorted(row["userName"] for row in rows) == ["Admin", "Grace Hopper"]
+    assert sorted(row["title"] for row in rows) == ["Admin booking", "Grace Hopper"]
 
 
 def test_logout_returns_configured_redirect_target(client):
