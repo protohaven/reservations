@@ -64,10 +64,12 @@ function resourcesFixture() {
       name: 'Table Saw',
       statusId: 1,
       status: 'green',
+      statusText: 'Working Normally',
       area: 'Woodshop',
       toolCode: 'TS1',
       color: '#68c8e1',
       customAttributes: [],
+      tutorialUrl: 'https://learn.example.org/table-saw',
       imageUrl: ''
     },
     {
@@ -86,11 +88,13 @@ function resourcesFixture() {
       name: 'Band Saw',
       statusId: 1,
       status: 'yellow',
+      statusText: 'Needs a new blade',
       area: 'Woodshop',
       toolCode: 'BS1',
       color: '#ffc107',
       customAttributes: [],
       historyUrl: 'https://example.com/history/band-saw',
+      tutorialUrl: 'https://learn.example.org/band-saw',
       imageUrl: ''
     },
     {
@@ -196,7 +200,7 @@ function setHash(hash) {
 }
 
 function openNewReservationModal() {
-  cy.contains('button.nav-link', 'New reservation').click();
+  cy.contains('button.btn-primary', 'New Reservation').click();
   cy.get('.modal[role="dialog"]').should('be.visible');
 }
 
@@ -355,7 +359,7 @@ describe('reservations app', () => {
       expect(params.get('mine')).to.equal('0');
     });
 
-    // The old show-all checkbox spot is now a primary New Reservation shortcut.
+    // The New Reservation shortcut lives in the tab bar, outside the tabs.
     cy.contains('button.btn-primary', 'New Reservation')
       .should('be.visible')
       .click();
@@ -540,24 +544,90 @@ describe('reservations app', () => {
 
     // Pick the later tool first so the next selection inserts ahead of it.
     cy.get('input[type="checkbox"][value="2"]').check();
-    cy.contains('figure', 'Planer')
+    cy.contains('.selected-tool', 'Planer')
       .find('img')
       .then(($img) => {
         const planerImage = $img[0];
         cy.get('input[type="checkbox"][value="1"]').check();
-        cy.contains('figure', 'Planer')
+        cy.contains('.selected-tool', 'Planer')
           .find('img')
           .should(($next) => {
             expect($next[0]).to.equal(planerImage);
           });
-        cy.contains('figure', 'Table Saw')
+        cy.contains('.selected-tool', 'Table Saw')
           .find('img')
           .should('have.attr', 'src')
           .and('contain', 'table-saw.png');
       });
   });
 
-  it('embeds a calendar picker under the reservation date input', () => {
+  it('lists each selected tool on a row with its status and tutorial link', () => {
+    cy.viewport(1280, 900);
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
+
+    cy.get('input[type="checkbox"][value="1"]').check();
+    cy.get('input[type="checkbox"][value="3"]').check();
+    cy.get('input[type="checkbox"][value="2"]').check();
+
+    cy.contains('p', '3 tool(s) selected').scrollIntoView().should('be.visible');
+    cy.get('.selected-tool').should('have.length', 3);
+
+    // Wording synced from Airtable, with the colour state as a fallback.
+    cy.contains('.selected-tool', 'Table Saw')
+      .find('.selected-tool-status')
+      .should('have.text', 'Working Normally');
+    cy.contains('.selected-tool', 'Band Saw')
+      .find('.selected-tool-status')
+      .should('have.text', 'Needs a new blade');
+    cy.contains('.selected-tool', 'Planer')
+      .find('.selected-tool-status')
+      .should('have.text', 'Green');
+
+    cy.contains('.selected-tool', 'Table Saw')
+      .find('a.tutorial-link')
+      .should('have.attr', 'href', 'https://learn.example.org/table-saw')
+      .and('have.attr', 'aria-label', 'Table Saw tutorial');
+    cy.contains('.selected-tool', 'Band Saw')
+      .find('a.tutorial-link')
+      .should('have.attr', 'href', 'https://learn.example.org/band-saw');
+    // Planer has no tutorial URL, so no icon is shown for it.
+    cy.contains('.selected-tool', 'Planer').find('a.tutorial-link').should('not.exist');
+
+    cy.contains('.selected-tool', 'Table Saw').then(($row) => {
+      const row = $row[0].getBoundingClientRect();
+      const name = $row.find('.selected-tool-name')[0].getBoundingClientRect();
+      const status = $row.find('.selected-tool-status')[0].getBoundingClientRect();
+      const link = $row.find('a.tutorial-link')[0].getBoundingClientRect();
+      // Status is centred in the row and the tutorial icon floats right.
+      expect((status.left + status.right) / 2).to.be.closeTo(
+        (row.left + row.right) / 2,
+        3
+      );
+      expect(status.left).to.be.greaterThan(name.right - 1);
+      expect(link.right).to.be.closeTo(row.right - 8, 4);
+      expect(link.left).to.be.greaterThan(status.right - 1);
+    });
+
+    cy.viewport(1280, 720);
+  });
+
+  it('shows the same row for the tool being edited', () => {
+    cy.viewport(1280, 900);
+    mountApp({ hash: 'list' });
+    cy.contains('tbody tr', 'Table Saw').find('td').first().click();
+
+    cy.contains('.modal-title', 'Edit reservation').should('be.visible');
+    cy.get('.modal .selected-tool').should('have.length', 1);
+    cy.get('.modal .selected-tool .selected-tool-name').should('contain', 'Table Saw');
+    cy.get('.modal .selected-tool .selected-tool-status').should('have.text', 'Working Normally');
+    cy.get('.modal .selected-tool a.tutorial-link')
+      .should('have.attr', 'href', 'https://learn.example.org/table-saw');
+
+    cy.viewport(1280, 720);
+  });
+
+  it('embeds an always-visible calendar picker alongside the reservation date', () => {
     mountApp({ hash: 'calendar' });
     openNewReservationModal();
 
@@ -581,6 +651,108 @@ describe('reservations app', () => {
     cy.get('#form-date').should('have.value', thisMonthDay);
     cy.get(`.date-picker .picker-day[aria-label="${nextMonthDay}"]`).click();
     cy.get('#form-date').should('have.value', nextMonthDay);
+  });
+
+  it('leads the form with the date and time fields', () => {
+    cy.viewport(1280, 900);
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
+
+    // The date/time block sits at the top of the form, above area selection.
+    cy.get('.modal-body .vstack').first().children().first().should('have.class', 'when-fields');
+    cy.get('.when-fields').then(($block) => {
+      const block = $block[0].getBoundingClientRect();
+      cy.get('#form-area').then(($area) => {
+        expect(block.top).to.be.lessThan($area[0].getBoundingClientRect().top);
+      });
+    });
+  });
+
+  it('puts the date picker left of the date/start/end fields on desktop', () => {
+    cy.viewport(1280, 900);
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
+
+    cy.get('.date-picker').then(($picker) => {
+      const picker = $picker[0].getBoundingClientRect();
+      cy.get('#form-date').then(($date) => {
+        expect($date[0].getBoundingClientRect().left).to.be.greaterThan(picker.right - 1);
+      });
+      cy.get('#form-start').then(($start) => {
+        const start = $start[0].getBoundingClientRect();
+        expect(start.left).to.be.greaterThan(picker.right - 1);
+        cy.get('#form-date').then(($date) => {
+          // Start/end sit on their own row beneath the date input.
+          expect(start.top).to.be.greaterThan($date[0].getBoundingClientRect().bottom - 1);
+        });
+        cy.get('#form-end').then(($end) => {
+          const end = $end[0].getBoundingClientRect();
+          expect(end.left).to.be.greaterThan(picker.right - 1);
+          expect(end.top).to.be.closeTo(start.top, 2);
+          expect(end.left).to.be.greaterThan(start.right - 1);
+        });
+      });
+    });
+  });
+
+  it('stacks the date picker above the date/start/end fields on narrow screens', () => {
+    cy.viewport(500, 900);
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
+
+    cy.get('.date-picker').then(($picker) => {
+      const picker = $picker[0].getBoundingClientRect();
+      cy.get('#form-date').then(($date) => {
+        expect($date[0].getBoundingClientRect().top).to.be.greaterThan(picker.bottom - 1);
+      });
+    });
+
+    // Restore the default component-test viewport for the tests that follow.
+    cy.viewport(1280, 720);
+  });
+
+  it('pins the reservation action buttons to the modal footer', () => {
+    cy.viewport(1280, 600);
+    mountApp({ hash: 'list' });
+    cy.contains('tbody tr', 'Table Saw').find('td').first().click();
+
+    cy.get('.modal .modal-footer').then(($footer) => {
+      const footer = $footer[0].getBoundingClientRect();
+      const dialog = $footer[0].closest('.modal-content').getBoundingClientRect();
+      // The footer hugs the bottom of the dialog instead of scrolling with the form.
+      expect(footer.bottom).to.be.closeTo(dialog.bottom, 2);
+    });
+
+    // The body scrolls on its own, while every action stays on screen.
+    cy.get('.modal .modal-body').then(($body) => {
+      expect($body[0].scrollHeight).to.be.greaterThan($body[0].clientHeight);
+    });
+    cy.contains('.modal-footer button', 'Update reservation').should('be.visible');
+    cy.contains('.modal-footer button', 'Cancel').should('be.visible');
+    cy.contains('.modal-footer button', 'Delete reservation').should('be.visible');
+
+    cy.viewport(1280, 720);
+  });
+
+  it('ignores maintenance history links that are not real URLs', () => {
+    const resources = resourcesFixture().map((r) =>
+      r.name === 'Band Saw'
+        ? {
+            ...r,
+            historyUrl:
+              "{'label': 'Maintenance History', 'url': 'https://airtable.com/app/tbl?filter_Equipment Record=Band Saw'}"
+          }
+        : r
+    );
+    mountApp({ hash: 'calendar', resources: () => resources });
+    openNewReservationModal();
+
+    cy.contains('label', 'Band Saw').should('not.contain', 'maint. history');
+    cy.contains('label', 'Old Mill')
+      .scrollIntoView()
+      .find('a')
+      .should('have.attr', 'href', 'https://example.com/history/old-mill');
+    cy.get('.modal a[href^="/"]').should('not.exist');
   });
 
   it('notes below the submit button that asterisks mark required fields', () => {
@@ -710,7 +882,8 @@ describe('reservations app', () => {
   it('opens the reservation form as a modal instead of a tab', () => {
     mountApp({ hash: 'calendar' });
 
-    cy.contains('button.nav-link', 'New reservation').click();
+    cy.get('.nav-tabs .nav-link').should('have.length', 3).and('not.contain', 'New reservation');
+    cy.contains('button.btn-primary', 'New Reservation').click();
     cy.location('hash').should('eq', '#calendar');
     cy.get('.modal[role="dialog"]').should('be.visible');
     cy.get('.modal-backdrop').should('exist');
@@ -723,17 +896,75 @@ describe('reservations app', () => {
     cy.get('.calendar-grid').should('be.visible');
 
     // The close button dismisses it too, without leaving the tab.
-    cy.contains('button.nav-link', 'New reservation').click();
+    cy.contains('button.btn-primary', 'New Reservation').click();
     cy.get('.modal .btn-close').click();
     cy.get('.modal').should('not.exist');
     cy.location('hash').should('eq', '#calendar');
+  });
+
+  it('floats the New Reservation button right of the tab menu', () => {
+    cy.viewport(1280, 900);
+    mountApp({ hash: 'calendar' });
+
+    cy.get('.tab-bar').then(($bar) => {
+      const bar = $bar[0].getBoundingClientRect();
+      cy.get('.tab-bar .nav-tabs').then(($tabs) => {
+        const tabs = $tabs[0].getBoundingClientRect();
+        cy.get('.tab-bar button.btn-primary').then(($button) => {
+          const button = $button[0].getBoundingClientRect();
+          // Same row as the tabs, pushed to the right edge of the bar.
+          expect(button.top).to.be.lessThan(tabs.bottom);
+          expect(button.right).to.be.closeTo(bar.right, 2);
+          expect(button.left).to.be.greaterThan(tabs.right - 1);
+        });
+      });
+    });
+  });
+
+  it('moves the area filter beside sign out and centres the signed-in line', () => {
+    cy.viewport(1280, 900);
+    mountApp({ hash: 'calendar' });
+
+    const box = (el) => el.getBoundingClientRect();
+    const centreX = (r) => (r.left + r.right) / 2;
+    const centreY = (r) => (r.top + r.bottom) / 2;
+
+    cy.get('header').then(($header) => {
+      const header = box($header[0]);
+      cy.get('header h1').then(($title) => {
+        const title = box($title[0]);
+        cy.contains('header p', 'Signed in as').then(($signed) => {
+          const signed = box($signed[0]);
+          cy.contains('header button', 'Filter by area').then(($filter) => {
+            const filter = box($filter[0]);
+            cy.contains('header button', 'Sign out').then(($out) => {
+              const out = box($out[0]);
+
+              // Title left, signed-in line centred on the page, controls right.
+              expect(centreX(title)).to.be.lessThan(centreX(signed));
+              expect(centreX(signed)).to.be.closeTo(centreX(header), 4);
+              expect(centreX(filter)).to.be.greaterThan(centreX(signed));
+
+              // Filter by area sits in the header, immediately left of Sign out.
+              expect(centreY(filter)).to.be.closeTo(centreY(out), 2);
+              expect(filter.right).to.be.closeTo(out.left, 12);
+              // Sign out lines up with the right edge of the page content.
+              cy.get('.tab-bar').then(($bar) => {
+                expect(out.right).to.be.closeTo($bar[0].getBoundingClientRect().right, 2);
+              });
+            });
+          });
+        });
+      });
+    });
   });
 
   it('filters tools, disables red-tagged tools, and shows hour budget', () => {
     mountApp({ hash: 'calendar' });
     openNewReservationModal();
 
-    cy.contains('.badge', 'or').should('be.visible');
+    // The date/time block now leads the modal, so the area picker sits below the fold.
+    cy.contains('.badge', 'or').scrollIntoView().should('be.visible');
     cy.contains('label', 'Area').should('contain', '*');
     cy.contains('label', 'Tools').should('contain', '*');
 
@@ -817,7 +1048,7 @@ describe('reservations app', () => {
     openNewReservationModal();
 
     cy.contains('button', 'More').click();
-    cy.contains('Weekly limit').should('be.visible');
+    cy.contains('Weekly limit').scrollIntoView().should('be.visible');
     cy.contains('label', 'Title').should('not.exist');
     cy.contains('label', 'Description').should('not.exist');
     cy.contains('label', 'Table Saw').find('input[type="checkbox"]').check();
@@ -835,7 +1066,7 @@ describe('reservations app', () => {
   it('edits and cancels an existing reservation from the list', () => {
     mountApp({ hash: 'list' });
 
-    cy.contains('tbody tr', 'Table Saw').click();
+    cy.contains('tbody tr', 'Table Saw').find('td').first().click();
     cy.location('hash').should('eq', '#list');
     cy.contains('.modal-title', 'Edit reservation').should('be.visible');
     cy.contains('.modal button', 'Update reservation').scrollIntoView().should('be.visible');
@@ -848,7 +1079,7 @@ describe('reservations app', () => {
     cy.location('hash').should('eq', '#list');
     cy.contains('h2', 'Reservations').should('be.visible');
 
-    cy.contains('tbody tr', 'Table Saw').click();
+    cy.contains('tbody tr', 'Table Saw').find('td').first().click();
     cy.get('#form-start').invoke('val', '11:00').trigger('input');
     cy.get('#form-end').invoke('val', '13:00').trigger('input');
     cy.intercept('PATCH', '**/api/reservations/R1', {
@@ -905,6 +1136,94 @@ describe('reservations app', () => {
     cy.wait('@delete');
     cy.get('.modal').should('not.exist');
     cy.contains('.toast', 'Reservation cancelled').should('be.visible');
+  });
+
+  it('has no per-row Cancel button in the reservations list', () => {
+    mountApp({ hash: 'list' });
+
+    cy.get('tbody tr.reservation-row').should('have.length.at.least', 1);
+    // Rows keep time, duration, tools and title; cancelling happens in the edit modal.
+    cy.get('tbody tr.reservation-row').first().find('td').should('have.length', 4);
+    cy.get('tbody tr.reservation-row button').should('not.have.class', 'btn-outline-danger');
+    cy.contains('tbody tr.reservation-row button', 'Cancel').should('not.exist');
+    cy.contains('tbody tr', 'Table Saw').find('td').first().click();
+    cy.contains('.modal button', 'Delete reservation').scrollIntoView().should('be.visible');
+  });
+
+  it('fits every tab on a phone screen without sideways scrolling', () => {
+    cy.viewport(375, 667);
+    mountApp({ hash: 'calendar' });
+
+    const expectNoPageOverflow = () => {
+      cy.document().then((doc) => {
+        const root = doc.scrollingElement;
+        expect(root.scrollWidth).to.be.at.most(root.clientWidth + 1);
+      });
+    };
+
+    expectNoPageOverflow();
+    cy.contains('button.nav-link', 'Reservations').click();
+    expectNoPageOverflow();
+    cy.contains('button.nav-link', 'Resources').click();
+    expectNoPageOverflow();
+    cy.contains('button.nav-link', 'Calendar').click();
+    expectNoPageOverflow();
+
+    cy.viewport(1280, 720);
+  });
+
+  it('scrolls the calendar sideways on phones so the days stay legible', () => {
+    cy.viewport(375, 667);
+    mountApp({ hash: 'calendar' });
+
+    cy.get('.calendar-scroll').then(($scroll) => {
+      // Narrower than the grid, so the wrapper scrolls instead of squishing cells.
+      expect($scroll[0].scrollWidth).to.be.greaterThan($scroll[0].clientWidth);
+    });
+    cy.get('.calendar-grid:not(.day-head) .day-cell').first().then(($cell) => {
+      expect($cell[0].getBoundingClientRect().width).to.be.at.least(70);
+    });
+
+    cy.viewport(1280, 720);
+  });
+
+  it('keeps the reservation modal usable on a phone screen', () => {
+    cy.viewport(375, 667);
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
+
+    // Nothing inside the modal scrolls sideways.
+    cy.get('.modal .modal-body').then(($body) => {
+      expect($body[0].scrollWidth).to.be.at.most($body[0].clientWidth + 1);
+    });
+
+    // The date picker day buttons are big enough to tap.
+    cy.get('.date-picker .picker-day').first().then(($day) => {
+      expect($day[0].getBoundingClientRect().height).to.be.at.least(28);
+    });
+
+    // Ticking a tool stacks its status under the name with the tutorial link
+    // still on the right, and the action buttons stay on screen.
+    cy.get('input[type="checkbox"][value="1"]').scrollIntoView().check();
+    cy.get('.selected-tool').then(($row) => {
+      const row = $row[0].getBoundingClientRect();
+      const name = $row.find('.selected-tool-name')[0].getBoundingClientRect();
+      const status = $row.find('.selected-tool-status')[0].getBoundingClientRect();
+      const link = $row.find('a.tutorial-link')[0].getBoundingClientRect();
+      expect(status.top).to.be.at.least(name.bottom - 1);
+      expect(status.left).to.be.closeTo(name.left, 2);
+      expect(link.right).to.be.closeTo(row.right - 8, 6);
+      expect(link.top).to.be.lessThan(status.top);
+    });
+
+    cy.get('.modal-footer button.btn-primary').then(($button) => {
+      const rect = $button[0].getBoundingClientRect();
+      expect(rect.right).to.be.at.most(375);
+      expect(rect.height).to.be.at.least(38);
+      expect(rect.bottom).to.be.at.most(667);
+    });
+
+    cy.viewport(1280, 720);
   });
 
   it('persists the selected tab in the URL hash', () => {
