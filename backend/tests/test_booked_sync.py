@@ -89,3 +89,98 @@ def test_sync_reservations_imports_and_prunes(client, monkeypatch):
     assert result["deleted"] == 1
     assert get_reservation_by_ref("BOOKED-1") is None
     assert list_reservations() == []
+
+
+def test_reservations_url_appends_booked_api_path(client, monkeypatch):
+    monkeypatch.setattr(
+        booked_sync, "sync_base_url", lambda: "https://reserve.protohaven.org"
+    )
+    assert (
+        booked_sync._reservations_url()  # pylint: disable=protected-access
+        == "https://reserve.protohaven.org/Web/Services/Reservations/"
+    )
+
+
+def test_reservations_url_normalizes_index_php(client, monkeypatch):
+    monkeypatch.setattr(
+        booked_sync,
+        "sync_base_url",
+        lambda: "https://reserve.protohaven.org/Web/Services/index.php",
+    )
+    assert (
+        booked_sync._reservations_url()  # pylint: disable=protected-access
+        == "https://reserve.protohaven.org/Web/Services/Reservations/"
+    )
+
+
+def test_reservations_url_keeps_existing_path(client, monkeypatch):
+    monkeypatch.setattr(
+        booked_sync,
+        "sync_base_url",
+        lambda: "https://reserve.protohaven.org/custom/Web/Services/",
+    )
+    assert (
+        booked_sync._reservations_url()  # pylint: disable=protected-access
+        == "https://reserve.protohaven.org/custom/Web/Services/Reservations/"
+    )
+
+
+class _FakeResponse:
+    def __init__(self, status_code, payload=None, text=""):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = text
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("not json")
+        return self._payload
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise AssertionError("raise_for_status should not be reached for 404")
+
+
+def test_fetch_reports_helpful_error_on_404(client, monkeypatch):
+    monkeypatch.setattr(
+        booked_sync, "sync_base_url", lambda: "https://reserve.protohaven.org"
+    )
+    captured = {}
+
+    def fake_get(url, **_kwargs):
+        captured["url"] = url
+        return _FakeResponse(404)
+
+    monkeypatch.setattr(booked_sync.requests, "get", fake_get)
+    now = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)
+    try:
+        booked_sync.fetch_booked_reservations(now, now)
+    except RuntimeError as exc:
+        assert "booked/sync/base_url" in str(exc)
+        assert "/Web/Services/" in str(exc)
+    else:  # pragma: no cover - assertion failure path
+        raise AssertionError("expected RuntimeError")
+    assert (
+        captured["url"] == "https://reserve.protohaven.org/Web/Services/Reservations/"
+    )
+
+
+def test_fetch_reports_helpful_error_on_non_json(client, monkeypatch):
+    monkeypatch.setattr(
+        booked_sync, "sync_base_url", lambda: "https://reserve.protohaven.org"
+    )
+    monkeypatch.setattr(
+        booked_sync.requests,
+        "get",
+        lambda *_a, **_k: _FakeResponse(
+            200, text="Please update your service calls to use a base url"
+        ),
+    )
+    now = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)
+    try:
+        booked_sync.fetch_booked_reservations(now, now)
+    except RuntimeError as exc:
+        assert "did not return JSON" in str(exc)
+        assert "Please update your service calls" in str(exc)
+    else:  # pragma: no cover - assertion failure path
+        raise AssertionError("expected RuntimeError")

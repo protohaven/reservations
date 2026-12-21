@@ -229,6 +229,10 @@ To mirror reservations from a legacy Booked Scheduler instance, configure:
 booked:
   sync:
     enabled: true
+    # Must point at Booked's REST API root. A bare host
+    # (https://reserve.protohaven.org) or the legacy
+    # .../Web/Services/index.php path is normalized to this form
+    # automatically, so both work in practice.
     base_url: https://reserve.protohaven.org/Web/Services/
     interval_seconds: 1800
     jitter_seconds: 120
