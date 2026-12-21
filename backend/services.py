@@ -141,7 +141,15 @@ def _enforce_user_limits(
     start: datetime,
     end: datetime,
     exclude_references: Collection[str] = (),
+    additional: int = 1,
 ) -> None:
+    """Check ``user`` may add ``additional`` records for ``start``/``end``.
+
+    A multi-tool booking is stored as one record per tool, and every record
+    counts against the reservation and weekly-hour limits on its own, so a
+    booking of N tools adds N to each count.
+    """
+    added = max(int(additional), 1)
     limits = _limits_for(user)
     lead_days = limits.get("lead_time_days")
     if lead_days not in (None, 0):
@@ -170,10 +178,10 @@ def _enforce_user_limits(
             and parse_dt(r["endDate"]) > now
             and _reservation_business_minutes(r) > 0
         ]
-        if len(active) >= int(max_active):
+        if len(active) + added > int(max_active):
             raise LimitError(
                 f"You already have {len(active)} upcoming business-hours reservation(s); "
-                f"limit is {max_active}"
+                f"adding {added} would exceed the limit of {max_active}"
             )
 
     max_week = limits.get("max_per_week")
@@ -186,10 +194,10 @@ def _enforce_user_limits(
         this_week = [
             r for r in existing if _has_business_time_between(r, week_start, week_end)
         ]
-        if len(this_week) >= int(max_week):
+        if len(this_week) + added > int(max_week):
             raise LimitError(
                 f"You already have {len(this_week)} business-hours reservation(s) this week; "
-                f"limit is {max_week}"
+                f"adding {added} would exceed the limit of {max_week}"
             )
 
     # Compare the max duration only against business-hours time.
@@ -277,7 +285,7 @@ def make_reservations(
     if bypass_limits is None:
         bypass_limits = can_bypass_limits(user)
     if not bypass_limits:
-        _enforce_user_limits(user, start, end)
+        _enforce_user_limits(user, start, end, additional=len(resources))
     out = []
     for resource in resources:
         out.append(
@@ -326,7 +334,13 @@ def update_reservation(
         "isAdmin": False,
     }
     if not actor.get("isAdmin"):
-        _enforce_user_limits(owner, start, end, exclude_references=group_refs)
+        _enforce_user_limits(
+            owner,
+            start,
+            end,
+            exclude_references=group_refs,
+            additional=len(resources),
+        )
 
     if actor.get("isAdmin"):
         title = str(data.get("title") or existing["title"] or "Reservation")

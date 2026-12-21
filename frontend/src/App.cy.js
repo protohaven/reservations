@@ -338,7 +338,8 @@ function mountApp({
   search = '',
   reservations = reservationFixtures,
   resources = resourcesFixture,
-  areas = areasFixture
+  areas = areasFixture,
+  limits = limitsFixture
 } = {}) {
   cy.intercept('GET', '**/api/config', {
     body: {
@@ -361,7 +362,7 @@ function mountApp({
   cy.intercept('GET', '**/api/reservations*', {
     body: { reservations: reservations() }
   }).as('reservations');
-  cy.intercept('GET', '**/api/limits', { body: { limits: limitsFixture() } }).as('limits');
+  cy.intercept('GET', '**/api/limits', { body: { limits: limits() } }).as('limits');
 
   setHash(hash, search);
   cy.mount(App);
@@ -785,7 +786,7 @@ describe('reservations app', () => {
     cy.get('.tool-option').should('have.length', 4);
   });
 
-  it('shows every tool as a rich, checkable row without doc or history icons', () => {
+  it('shows every tool as a rich, checkable row with tutorial and history icons', () => {
     cy.viewport(1280, 900);
     mountApp({ hash: 'calendar' });
     openNewReservationModal();
@@ -833,11 +834,24 @@ describe('reservations app', () => {
     });
     cy.contains('.tool-option', 'Band Saw').find('input[type="checkbox"]').check();
 
-    // The picker rows stay free of tutorial and maintenance history icons;
-    // those live in the photo lightbox and the Tools tab.
-    cy.get('.modal .tool-option a').should('not.exist');
-    cy.get('.modal .tool-option a.tutorial-link').should('not.exist');
-    cy.get('.modal .tool-option a.history-link').should('not.exist');
+    // The picker rows carry the tool's tutorial and maintenance history icons,
+    // each only where the tool actually has that link.
+    cy.contains('.tool-option', 'Table Saw')
+      .find('a.tutorial-link')
+      .should('have.attr', 'href', 'https://learn.example.org/table-saw')
+      .and('have.attr', 'target', '_blank')
+      .and('have.attr', 'aria-label', 'Table Saw tutorial');
+    cy.contains('.tool-option', 'Table Saw').find('a.history-link').should('not.exist');
+    cy.contains('.tool-option', 'Band Saw')
+      .find('a.history-link')
+      .should('have.attr', 'href', 'https://example.com/history/band-saw')
+      .and('have.attr', 'aria-label', 'Band Saw maintenance history');
+    cy.contains('.tool-option', 'Band Saw').find('a.tutorial-link').should('exist');
+    cy.contains('.tool-option', 'Planer').find('a').should('not.exist');
+    cy.contains('.tool-option', 'Old Mill').find('a.tutorial-link').should('not.exist');
+    cy.contains('.tool-option', 'Old Mill')
+      .find('a.history-link')
+      .should('have.attr', 'href', 'https://example.com/history/old-mill');
 
     cy.contains('.tool-option', 'Table Saw').then(($row) => {
       const row = $row[0].getBoundingClientRect();
@@ -1249,9 +1263,16 @@ describe('reservations app', () => {
       .find('a.status-link')
       .should('have.attr', 'href', 'https://example.com/history/old-mill');
 
-    // The picker's rows carry no doc/history icons at all, malformed or not.
+    // The picker rows apply the same guard: the malformed history URL never
+    // becomes a link, while the tool's real tutorial link still shows.
     openNewReservationModal();
-    cy.get('.modal .tool-option a').should('not.exist');
+    cy.contains('.tool-option', 'Band Saw').find('a.history-link').should('not.exist');
+    cy.contains('.tool-option', 'Band Saw')
+      .find('a.tutorial-link')
+      .should('have.attr', 'href', 'https://learn.example.org/band-saw');
+    cy.contains('.tool-option', 'Old Mill')
+      .find('a.history-link')
+      .should('have.attr', 'href', 'https://example.com/history/old-mill');
     cy.get('.modal a[href^="/"]').should('not.exist');
   });
 
@@ -1888,6 +1909,59 @@ describe('reservations app', () => {
       .and('contain', '38.5h')
       .and('contain', 'This reservation')
       .and('contain', '2.0h');
+  });
+
+  it('clears every ticked tool with the Clear link under the picker', () => {
+    cy.viewport(1280, 900);
+    mountApp({ hash: 'calendar' });
+    openNewReservationModal();
+
+    // Nothing ticked yet, so there is nothing to clear.
+    cy.get('.modal button.clear-tools').should('not.exist');
+
+    cy.get('input[type="checkbox"][value="1"]').scrollIntoView().check();
+    cy.get('input[type="checkbox"][value="2"]').check();
+    cy.contains('p.selected-count', '2 tool(s) selected').should('exist');
+    cy.get('[data-gantt="modal"]').should('be.visible');
+
+    cy.get('.modal button.clear-tools').scrollIntoView().should('have.text', 'Clear').click();
+    cy.get('.modal input[type="checkbox"]:checked').should('not.exist');
+    cy.contains('p.selected-count', '0 tool(s) selected').should('exist');
+    // With no tools ticked there is no timeline to plot and no Clear to offer.
+    cy.get('[data-gantt="modal"]').should('not.exist');
+    cy.get('.modal button.clear-tools').should('not.exist');
+
+    cy.viewport(1280, 720);
+  });
+
+  it('counts every ticked tool towards the pending reservation hours', () => {
+    // Only 5h of the weekly budget is left, so three 2h tools blow past it.
+    mountApp({
+      hash: 'calendar',
+      limits: () => ({ ...limitsFixture(), usedHoursThisWeek: 35, remainingHoursThisWeek: 5 })
+    });
+    openNewReservationModal();
+    cy.contains('button', 'More').click();
+
+    const pending = () => cy.get('.reservation-stats > div:last-child');
+
+    // The default window is 10:00-12:00; nothing ticked yet shows it alone.
+    pending()
+      .should('contain', 'This reservation')
+      .find('strong')
+      .should('have.text', '2.0h')
+      .and('not.have.class', 'text-danger');
+
+    // Each tool adds its own hours to the weekly budget.
+    cy.get('input[type="checkbox"][value="1"]').scrollIntoView().check();
+    pending().find('strong').should('have.text', '2.0h').and('not.have.class', 'text-danger');
+    cy.get('input[type="checkbox"][value="2"]').check();
+    pending().find('strong').should('have.text', '4.0h').and('not.have.class', 'text-danger');
+
+    cy.get('input[type="checkbox"][value="3"]').check();
+    pending().find('strong').should('have.text', '6.0h').and('have.class', 'text-danger');
+
+    cy.viewport(1280, 720);
   });
 
   it('selects a whole area from the bottom of the menu and warns for outside business hours', () => {
