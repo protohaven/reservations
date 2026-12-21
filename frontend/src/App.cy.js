@@ -1024,7 +1024,7 @@ describe('reservations app', () => {
     mountApp({ hash: 'calendar', resources: () => resources });
     openNewReservationModal();
 
-    cy.contains('label', 'Band Saw').should('not.contain', 'maint. history');
+    cy.contains('label', 'Band Saw').find('a.history-link').should('not.exist');
     cy.contains('label', 'Old Mill')
       .scrollIntoView()
       .find('a')
@@ -1254,9 +1254,9 @@ describe('reservations app', () => {
       .find('.status-dot')
       .should('have.class', 'dot-yellow');
     cy.contains('label', 'Band Saw')
-      .find('a')
-      .should('have.text', 'maint. history')
-      .and('have.attr', 'href', 'https://example.com/history/band-saw');
+      .find('a.history-link')
+      .should('have.attr', 'href', 'https://example.com/history/band-saw')
+      .and('have.attr', 'aria-label', 'Band Saw maintenance history');
 
     cy.get('input[placeholder="Filter tools..."]').type('Table');
     cy.get('input[placeholder="Filter tools..."]').should('have.value', 'Table');

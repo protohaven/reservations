@@ -1496,7 +1496,9 @@
                     <span class="status-dot {statusDotClass(r)}" aria-hidden="true"></span>
                     <span class="flex-grow-1">{r.name}</span>
                     {#if ['yellow', 'red'].includes(String(r.status || '').toLowerCase()) && historyUrl}
-                      <a href={historyUrl} target="_blank" rel="noreferrer" class="small">maint. history</a>
+                      <a class="history-link" href={historyUrl} target="_blank" rel="noreferrer" title={`${r.name} maintenance history`} aria-label={`${r.name} maintenance history`}>
+                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"/><path d="M12 7v5l3 2"/></svg>
+                      </a>
                     {/if}
                   </label>
                 {/each}
