@@ -1,0 +1,107 @@
+# syntax=docker/dockerfile:1
+#
+# Production image for Protohaven Reservations.
+#
+# Unlike ./Dockerfile, which builds the local working tree for development,
+# this image fetches and installs a specific RELEASE straight from the git
+# repository, so the same Dockerfile can build any branch, tag or commit:
+#
+#   docker build -f Dockerfile.prod --build-arg RELEASE=main -t reservations:prod .
+#   docker build -f Dockerfile.prod --build-arg RELEASE=v1.2.3 -t reservations:1.2.3 .
+#   docker build -f Dockerfile.prod --build-arg RELEASE=<commit-sha> -t reservations:prod .
+#
+# RELEASE accepts anything `git fetch origin <ref>` understands: a branch, a
+# tag, a full commit SHA, or a (short) commit SHA. Pin an immutable commit SHA
+# for production so rebuilds are reproducible.
+#
+# A .env.secret file placed next to this Dockerfile is folded into the image as
+# /app/.env.secret if present; the build works fine without one.
+
+ARG PYTHON_VERSION=3.12
+ARG NODE_VERSION=20
+ARG REPO_URL=https://github.com/smartin015/reservations.git
+ARG RELEASE=main
+
+# --- Stage 1: fetch the requested release from the repository ----------------
+FROM debian:bookworm-slim AS source
+ARG REPO_URL
+ARG RELEASE
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates git \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN git init -q . \
+ && git remote add origin "${REPO_URL}" \
+ && if ! git fetch --depth 1 origin "${RELEASE}"; then \
+      echo "No branch or tag named '${RELEASE}'; resolving as a commit..."; \
+      git fetch -q origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*' \
+   && git checkout -q "$(git rev-parse --verify "${RELEASE}^{commit}")"; \
+    else \
+      git checkout -q FETCH_HEAD; \
+    fi \
+ && git rev-parse HEAD > /src/REVISION \
+ && printf '%s\n' "${RELEASE}" > /src/RELEASE \
+ && echo "Checked out ${RELEASE} at $(cat /src/REVISION)"
+
+# --- Stage 2: build the SvelteKit frontend -----------------------------------
+FROM node:${NODE_VERSION}-bookworm-slim AS frontend
+ENV CYPRESS_INSTALL_BINARY=0
+WORKDIR /build/frontend
+COPY --from=source /src/frontend/package.json /src/frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY --from=source /src/frontend/ ./
+RUN npm run build
+
+# --- Stage 3: production runtime ---------------------------------------------
+FROM python:${PYTHON_VERSION}-slim AS runtime
+ARG REPO_URL
+ARG RELEASE
+LABEL org.opencontainers.image.title="Protohaven Reservations" \
+      org.opencontainers.image.source="${REPO_URL}" \
+      org.opencontainers.image.revision="${RELEASE}"
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    SQLITE_PATH=/data/reservations.db \
+    HOST=0.0.0.0 \
+    PORT=8000 \
+    APP_RELEASE=${RELEASE}
+WORKDIR /app
+
+# Unprivileged runtime user; /data holds the SQLite database.
+RUN groupadd --system app \
+ && useradd --system --gid app --home-dir /app --shell /usr/sbin/nologin app \
+ && mkdir -p /data \
+ && chown app:app /data
+
+COPY --from=source /src/requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+# config.yaml is the source of truth (baked in from the release); override it
+# by bind-mounting a config.yaml or by setting the matching env vars.
+COPY --from=source /src/config.yaml /src/.env.default ./
+
+# Fold in a local .env.secret sitting next to this Dockerfile (it is gitignored,
+# so it never comes from the repository). config.py reads .env.default then
+# .env.secret, and real environment variables still win over both. The glob
+# matches nothing when the file is absent, so the build works either way.
+# NOTE: secrets copied into an image stay readable in the image layers; prefer
+# passing them as runtime environment variables or a bind-mounted /app/.env.secret
+# if the image is shared with untrusted parties.
+COPY .env.secret* /tmp/env_secret/
+RUN if [ -f /tmp/env_secret/.env.secret ]; then \
+      cp /tmp/env_secret/.env.secret /app/.env.secret \
+   && chown app:app /app/.env.secret \
+   && chmod 600 /app/.env.secret; \
+    fi \
+ && rm -rf /tmp/env_secret
+COPY --from=source /src/REVISION /src/RELEASE ./
+COPY --from=source /src/backend ./backend
+COPY --from=frontend /build/frontend/build ./backend/static
+
+USER app
+VOLUME ["/data"]
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD python -c 'import os, urllib.request; urllib.request.urlopen("http://127.0.0.1:%s/health" % os.environ.get("PORT", "8000"), timeout=4)'
+CMD ["python", "-m", "backend"]

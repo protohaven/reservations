@@ -28,6 +28,45 @@ The reservations service joins the external `protohaven_api_default` network and
 reaches NocoDB at `http://nocodb_frontend:8080`. Open `http://localhost:8000`.
 `AUTH_DEV_MODE=true` is the default, which shows the development sign-in form.
 
+## Production image
+
+`Dockerfile.prod` builds a production image from a specific release fetched
+straight from the git repository, rather than from the local working tree.
+`RELEASE` accepts a branch, a tag, or a commit SHA (short or full); pin an
+immutable commit SHA for reproducible deploys:
+
+```bash
+docker build -f Dockerfile.prod \
+  --build-arg RELEASE=5ae3217ea3d8a9b308e04835af79995173fdee1b \
+  -t reservations:prod .
+```
+
+Optionally set `REPO_URL` to clone from a fork (`--build-arg REPO_URL=...`).
+The resolved commit is written to `/app/REVISION` and exposed as `APP_RELEASE`.
+
+A `.env.secret` placed next to `Dockerfile.prod` is folded into the image as
+`/app/.env.secret` when present (the build succeeds without one). Runtime
+environment variables still override anything in `.env.secret`, so the same
+image can be configured per environment. Because image layers are readable by
+anyone who can pull the image, prefer passing secrets as runtime environment
+variables or a bind-mounted `/app/.env.secret` when the image is shared.
+
+The image runs as the unprivileged `app` user, stores SQLite at
+`/data/reservations.db` (declared volume), exposes port 8000, and healthchecks
+`/health`:
+
+```bash
+docker run -d --name reservations -p 8000:8000 \
+  -v reservations_data:/data \
+  --network protohaven_api_default \
+  -e AUTH_DEV_MODE=false \
+  reservations:prod
+```
+
+`config.yaml` is baked in from the release; bind-mount a different one over
+`/app/config.yaml` (or override the matching environment variables) to change
+settings such as `oidc/*`, `booked/*`, and `airtable/*`.
+
 ## Local development
 
 ```bash
