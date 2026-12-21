@@ -282,6 +282,42 @@ function setHash(hash, search = '') {
   });
 }
 
+// A timeline row must sit beside its own label, and every bar must stay inside
+// the row it belongs to (rather than being laid out against the whole chart).
+function expectGanttRowsAligned($gantt) {
+  const rows = [...$gantt[0].querySelectorAll('.gantt-row')];
+  const labels = [...$gantt[0].querySelectorAll('.gantt-row-label')];
+  expect(rows.length).to.equal(labels.length);
+  rows.forEach((row, index) => {
+    const rowRect = row.getBoundingClientRect();
+    const labelRect = labels[index].getBoundingClientRect();
+    expect(Math.abs(rowRect.top - labelRect.top), `row ${index} beside its label`).to.be.lessThan(
+      1
+    );
+    expect(Math.abs(rowRect.height - labelRect.height)).to.be.lessThan(1);
+    [...row.querySelectorAll('.gantt-bar')].forEach((bar) => {
+      const barRect = bar.getBoundingClientRect();
+      expect(barRect.top, `bar ${index} inside its row`).to.be.at.least(rowRect.top - 0.5);
+      expect(barRect.bottom, `bar ${index} inside its row`).to.be.at.most(rowRect.bottom + 0.5);
+    });
+  });
+  const axis = $gantt[0].querySelector('.gantt-axis .gantt-track');
+  if (axis) {
+    const axisRect = axis.getBoundingClientRect();
+    const ticks = [...axis.querySelectorAll('.gantt-tick')];
+    ticks.forEach((tick) => {
+      const rect = tick.getBoundingClientRect();
+      expect(rect.top).to.be.at.least(axisRect.top - 0.5);
+      expect(rect.bottom).to.be.at.most(axisRect.bottom + 0.5);
+    });
+    rows.forEach((row) => {
+      const track = row.querySelector('.gantt-track').getBoundingClientRect();
+      expect(track.left).to.be.closeTo(axisRect.left, 1);
+      expect(track.width).to.be.closeTo(axisRect.width, 1);
+    });
+  }
+}
+
 function openNewReservationModal() {
   cy.contains('button.btn-primary', 'New Reservation').click();
   cy.get('.modal[role="dialog"]').should('be.visible');
@@ -2175,10 +2211,16 @@ describe('reservations app', () => {
     });
 
     // Every booked day gets one row per tool, drawn against the whole day.
-    cy.get(`tr.gantt-row[data-gantt-day="${tomorrowKey}"]`).then(($chart) => {
-      const chart = $chart[0].getBoundingClientRect();
+    cy.get(`tr.gantt-row[data-gantt-day="${tomorrowKey}"] .gantt`).then(($gantt) => {
+      const chart = $gantt[0].getBoundingClientRect();
       expect(chart.height).to.be.at.most(120);
-      expect($chart.find('[data-gantt-row]').length).to.equal(2);
+      expect($gantt[0].querySelectorAll('[data-gantt-row]').length).to.equal(2);
+      // Each bar is drawn on its own tool's row, not stacked over the others.
+      expectGanttRowsAligned($gantt);
+      const tops = [...$gantt[0].querySelectorAll('.gantt-bar')].map((bar) =>
+        Math.round(bar.getBoundingClientRect().top)
+      );
+      expect(new Set(tops).size).to.equal(2);
     });
     cy.get(`tr.gantt-row[data-gantt-day="${tomorrowKey}"] [data-gantt-row="1"] .gantt-track`).then(
       ($track) => {
@@ -2266,6 +2308,7 @@ describe('reservations app', () => {
     });
     // One row per selected tool, with that tool's existing bookings on it.
     cy.get('[data-gantt="modal"] [data-gantt-row]').should('have.length', 1);
+    cy.get('[data-gantt="modal"] .gantt').then(($gantt) => expectGanttRowsAligned($gantt));
     cy.get('[data-gantt="modal"] [data-gantt-row="1"] .gantt-bar').should('have.length', 1);
     cy.get('[data-gantt="modal"] [data-gantt-row="2"]').should('not.exist');
 
@@ -2285,6 +2328,13 @@ describe('reservations app', () => {
     cy.get('input[type="checkbox"][value="2"]').scrollIntoView().check();
     cy.get('[data-gantt="modal"] [data-gantt-row]').should('have.length', 2);
     cy.get('[data-gantt="modal"] [data-gantt-row="2"] .gantt-bar').should('have.length', 1);
+    cy.get('[data-gantt="modal"] .gantt').then(($gantt) => {
+      expectGanttRowsAligned($gantt);
+      const tops = [...$gantt[0].querySelectorAll('.gantt-bar')].map((bar) =>
+        Math.round(bar.getBoundingClientRect().top)
+      );
+      expect(new Set(tops).size).to.equal(2);
+    });
 
     cy.viewport(1280, 720);
   });

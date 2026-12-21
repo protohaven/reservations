@@ -238,6 +238,7 @@
     transform: translateX(-50%);
     white-space: nowrap;
     font-size: 0.65rem;
+    line-height: 1;
     color: #6c757d;
   }
   .gantt-labels { display: flex; flex-direction: column; }
@@ -259,8 +260,11 @@
     font-weight: 600;
   }
   .gantt-row-label.highlight { color: #0b5c72; }
+  .gantt-track { position: relative; flex: 1 1 auto; min-width: 0; }
   .gantt-tracks { position: relative; flex: 1 1 auto; min-width: 0; }
-  .gantt-row { height: 1.25rem; }
+  /* Each row is its own containing block, so its track (and the bars on it)
+     can only ever land beside that row's label. */
+  .gantt-row { position: relative; height: 1.25rem; }
   .gantt-row .gantt-track { position: absolute; inset: 0; }
   .gantt-row.highlight { background: #eef8fc; }
   .gantt-gridline {
