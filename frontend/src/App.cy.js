@@ -385,6 +385,51 @@ describe('reservations app', () => {
     cy.get('tr.date-row.today').should('contain', 'Today');
   });
 
+  it('includes empty reservation days in the list agenda', () => {
+    mountApp({
+      hash: 'list',
+      reservations: () => [
+        reservationFixture({
+          referenceNumber: 'E1',
+          resourceId: 1,
+          startDate: relativeIso(0, 10, 0),
+          endDate: relativeIso(0, 12, 0)
+        }),
+        reservationFixture({
+          referenceNumber: 'E2',
+          resourceId: 2,
+          startDate: relativeIso(2, 10, 0),
+          endDate: relativeIso(2, 12, 0)
+        })
+      ]
+    });
+
+    // Today, tomorrow (empty) and the day after each get their own section.
+    cy.get('tr.date-row').should('have.length', 3);
+    cy.get(`tr.date-row[data-day="${isoKeyForOffset(0)}"]`).should('be.visible');
+    cy.get(`tr.date-row[data-day="${isoKeyForOffset(1)}"]`).should('be.visible');
+    cy.get(`tr.date-row[data-day="${isoKeyForOffset(2)}"]`).should('be.visible');
+    cy.get('tr.empty-row').should('have.length', 1).and('contain', 'No reservations');
+    cy.get('tr.reservation-row').should('have.length', 2);
+  });
+
+  it('prefills a new reservation from the list to the day being viewed', () => {
+    mountApp({ hash: 'list' });
+
+    const viewedDay = isoKeyForOffset(4);
+    cy.intercept('GET', '**/api/reservations*', { body: { reservations: [] } }).as('emptyDay');
+    cy.get('input.list-date-input').invoke('val', viewedDay).trigger('change');
+    cy.wait('@emptyDay');
+
+    // The viewed day is listed even when nothing is booked on it.
+    cy.get(`tr.date-row[data-day="${viewedDay}"]`).should('be.visible');
+    cy.get('tr.empty-row').should('contain', 'No reservations');
+
+    cy.contains('button.btn-primary', 'New Reservation').click();
+    cy.get('.modal[role="dialog"]').should('be.visible');
+    cy.get('#form-date').should('have.value', viewedDay);
+  });
+
   it('hides past reservations by default and snaps to a chosen date', () => {
     const pastReservation = reservationFixture({
       referenceNumber: 'PAST1',

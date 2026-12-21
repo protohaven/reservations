@@ -641,17 +641,27 @@
     return [...groups.values()].sort((a, b) => a.key.localeCompare(b.key));
   }
 
-  // Always show today's section so the current date is visible and highlighted,
-  // as long as today falls inside the visible agenda window.
-  function withTodaySection(groups, today, anchor) {
-    if (groups.some((group) => group.key === today)) return groups;
-    if (!today || !anchor) return groups;
-    if (anchor <= today && today <= shiftIsoDate(anchor, LIST_WINDOW_DAYS)) {
-      return [{ key: today, clusters: [] }, ...groups].sort((a, b) =>
-        a.key.localeCompare(b.key)
-      );
+  // The list is a day-by-day agenda: every day from the anchor through the last
+  // booked day (or today, when it falls inside the agenda window) gets a
+  // section, so gaps between reservations show up as empty days instead of
+  // being skipped over.
+  function withEmptyDays(groups, today, anchor) {
+    if (!anchor) return groups;
+    const byKey = new Map(groups.map((group) => [group.key, group]));
+    const windowEnd = shiftIsoDate(anchor, LIST_WINDOW_DAYS);
+    let end = anchor;
+    for (const group of groups) {
+      if (group.key > end && group.key <= windowEnd) end = group.key;
     }
-    return groups;
+    // Always show today's section so the current date stays visible.
+    if (today && today >= anchor && today <= windowEnd && today > end) end = today;
+    const sections = [];
+    for (let offset = 0; offset <= LIST_WINDOW_DAYS; offset++) {
+      const key = offset === 0 ? anchor : shiftIsoDate(anchor, offset);
+      sections.push(byKey.get(key) || { key, clusters: [] });
+      if (key >= end) break;
+    }
+    return sections;
   }
 
   function buildCalendar(year, month, reservations) {
@@ -831,7 +841,7 @@
     (cluster) => clusterDateKey(cluster) >= listAnchor
   );
   $: listDayGroups = groupClustersByDate(listClusters);
-  $: listDaySections = withTodaySection(listDayGroups, todayKey, listAnchor);
+  $: listDaySections = withEmptyDays(listDayGroups, todayKey, listAnchor);
   $: selectedArea = areas.find((a) => a.name === form.area) || null;
   $: selectedAreaResources = selectedArea
     ? selectedArea.resources.filter((r) => Number(r.statusId) === 1)
@@ -1611,7 +1621,7 @@
             {/if}
           </div>
         </div>
-        <button class="btn btn-primary new-reservation-button" on:click={() => openNewReservation()}>New Reservation</button>
+        <button class="btn btn-primary new-reservation-button" on:click={() => openNewReservation(tab === 'list' ? listAnchor : undefined)}>New Reservation</button>
       </div>
     </div>
 
