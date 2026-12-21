@@ -571,6 +571,7 @@ describe('reservations app', () => {
     cy.get('input[placeholder="Filter tools..."]').should('have.value', 'Table');
     cy.get('label.form-check').should('have.length', 1).and('contain', 'Table Saw');
 
+    cy.contains('button', 'More').click();
     cy.get('.card.bg-light.border')
       .should('contain', 'Weekly limit')
       .and('contain', '40.0h')
@@ -605,9 +606,32 @@ describe('reservations app', () => {
     cy.contains('.toast', 'Reservation created (1 resource(s))').should('be.visible');
   });
 
+  it('hides title, description and limits behind the More chevron', () => {
+    mountApp({ hash: 'new' });
+
+    const more = cy.contains('button.more-toggle', 'More');
+    more.should('have.attr', 'aria-expanded', 'false');
+    cy.get('#reservation-more').should('not.exist');
+    cy.contains('label', 'Title').should('not.exist');
+    cy.contains('label', 'Description').should('not.exist');
+    cy.contains('Weekly limit').should('not.exist');
+
+    more.click();
+    more.should('have.attr', 'aria-expanded', 'true');
+    cy.get('#reservation-more').should('be.visible');
+    cy.contains('Weekly limit').should('be.visible');
+    cy.contains('label', 'Title').should('be.visible');
+    cy.contains('label', 'Description').should('be.visible');
+
+    more.click();
+    cy.get('#reservation-more').should('not.exist');
+  });
+
   it('hides title and description for non-admin users and defaults title to name', () => {
     mountApp({ hash: 'new', admin: false });
 
+    cy.contains('button', 'More').click();
+    cy.contains('Weekly limit').should('be.visible');
     cy.contains('label', 'Title').should('not.exist');
     cy.contains('label', 'Description').should('not.exist');
     cy.contains('label', 'Table Saw').find('input[type="checkbox"]').check();

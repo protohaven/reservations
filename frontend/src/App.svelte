@@ -21,6 +21,9 @@
   let reservations = [];
   let allReservations = false;
   let limitSummary = null;
+  // Title, description and the limits/usage summary stay tucked away behind
+  // the "More" chevron so the booking form stays compact.
+  let showMore = false;
 
   // The reservations list is an agenda that starts at `listAnchor` (today by
   // default) and runs forward, so past reservations are hidden unless the
@@ -1118,34 +1121,50 @@
               <input id="form-end" class="form-control" type="time" bind:value={form.end} />
             </div>
           </div>
-          {#if limitSummary}
-            <div class="card bg-light border p-3">
-              <div class="d-flex justify-content-between">
-                <span>Weekly limit</span>
-                <strong>{fmtHours(limitSummary.maxHoursPerWeek)}</strong>
-              </div>
-              <div class="d-flex justify-content-between">
-                <span>Used this week</span>
-                <strong>{fmtHours(limitSummary.usedHoursThisWeek)}</strong>
-              </div>
-              <div class="d-flex justify-content-between">
-                <span>Remaining</span>
-                <strong>{fmtHours(limitSummary.remainingHoursThisWeek)}</strong>
-              </div>
-              <div class="d-flex justify-content-between">
-                <span>This reservation</span>
-                <strong class:text-danger={limitSummary.remainingHoursThisWeek !== null && pendingBusinessHours > limitSummary.remainingHoursThisWeek}>{fmtHours(pendingBusinessHours)}</strong>
-              </div>
-            </div>
-          {/if}
-          {#if admin}
-            <div>
-              <label class="form-label" for="form-title">Title</label>
-              <input id="form-title" class="form-control" type="text" bind:value={form.title} placeholder="What are you making?" />
-            </div>
-            <div>
-              <label class="form-label" for="form-description">Description</label>
-              <textarea id="form-description" class="form-control" bind:value={form.description} rows="3" placeholder="Optional notes"></textarea>
+          <div class="d-flex align-items-center">
+            <button
+              type="button"
+              class="btn btn-link btn-sm p-0 more-toggle"
+              aria-expanded={showMore}
+              aria-controls="reservation-more"
+              on:click={() => (showMore = !showMore)}
+            >
+              <span>More</span>
+              <span class="chevron" aria-hidden="true">▾</span>
+            </button>
+          </div>
+          {#if showMore}
+            <div id="reservation-more" class="vstack gap-3">
+              {#if limitSummary}
+                <div class="card bg-light border p-3">
+                  <div class="d-flex justify-content-between">
+                    <span>Weekly limit</span>
+                    <strong>{fmtHours(limitSummary.maxHoursPerWeek)}</strong>
+                  </div>
+                  <div class="d-flex justify-content-between">
+                    <span>Used this week</span>
+                    <strong>{fmtHours(limitSummary.usedHoursThisWeek)}</strong>
+                  </div>
+                  <div class="d-flex justify-content-between">
+                    <span>Remaining</span>
+                    <strong>{fmtHours(limitSummary.remainingHoursThisWeek)}</strong>
+                  </div>
+                  <div class="d-flex justify-content-between">
+                    <span>This reservation</span>
+                    <strong class:text-danger={limitSummary.remainingHoursThisWeek !== null && pendingBusinessHours > limitSummary.remainingHoursThisWeek}>{fmtHours(pendingBusinessHours)}</strong>
+                  </div>
+                </div>
+              {/if}
+              {#if admin}
+                <div>
+                  <label class="form-label" for="form-title">Title</label>
+                  <input id="form-title" class="form-control" type="text" bind:value={form.title} placeholder="What are you making?" />
+                </div>
+                <div>
+                  <label class="form-label" for="form-description">Description</label>
+                  <textarea id="form-description" class="form-control" bind:value={form.description} rows="3" placeholder="Optional notes"></textarea>
+                </div>
+              {/if}
             </div>
           {/if}
           <div class="d-flex gap-2">
@@ -1216,6 +1235,19 @@
 <style>
   .resource-sort { width: 10rem; }
   .required-note { font-size: 0.85rem; }
+  .more-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    text-decoration: none;
+    font-weight: 600;
+  }
+  .more-toggle .chevron {
+    display: inline-block;
+    line-height: 1;
+    transition: transform 0.15s ease;
+  }
+  .more-toggle[aria-expanded='true'] .chevron { transform: rotate(180deg); }
   .date-picker {
     border: 1px solid #dee2e6;
     border-radius: 0.375rem;
