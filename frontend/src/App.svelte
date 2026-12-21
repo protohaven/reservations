@@ -13,13 +13,20 @@
   let submitting = false;
   let editingRef = '';
   let toolFilter = '';
-  let editOrigin = 'calendar';
 
   let resources = [];
+  let resourceSort = 'name';
   let areas = [];
   let reservations = [];
-  let allReservations = false;
+  // Global area filter: empty means every area is shown.
+  let areaFilter = [];
+  let areaMenuOpen = false;
   let limitSummary = null;
+  // Title, description and the limits/usage summary stay tucked away behind
+  // the "More" chevron so the booking form stays compact.
+  let showMore = false;
+  // The reservation form lives in a modal rather than its own tab.
+  let showFormModal = false;
 
   // The reservations list is an agenda that starts at `listAnchor` (today by
   // default) and runs forward, so past reservations are hidden unless the
@@ -30,6 +37,11 @@
 
   let viewYear = new Date().getFullYear();
   let viewMonth = new Date().getMonth();
+
+  // Inline date picker shown under the date input on the reservation form.
+  let pickerYear = new Date().getFullYear();
+  let pickerMonth = new Date().getMonth();
+  let pickerSyncedDate = '';
 
   let form = defaultForm();
   let devLogin = { email: '', name: '', roles: 'Admin' };
@@ -237,8 +249,56 @@
     });
   }
 
+  function sortToolsByName(items) {
+    return [...items].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  }
+
+  // Resources tab state order: broken tools first, then degraded, then usable.
+  const RESOURCE_STATE_ORDER = ['red', 'yellow', 'green'];
+
+  function resourceStateRank(resource) {
+    const rank = RESOURCE_STATE_ORDER.indexOf(statusName(resource).toLowerCase());
+    return rank === -1 ? RESOURCE_STATE_ORDER.length : rank;
+  }
+
+  function sortResourcesByArea(items) {
+    const areaKey = (resource) => String(resource.area || '').trim() || '\uffff';
+    return [...items].sort((a, b) => {
+      const diff = areaKey(a).localeCompare(areaKey(b));
+      if (diff !== 0) return diff;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+  }
+
+  function sortResourcesByState(items) {
+    return [...items].sort((a, b) => {
+      const diff = resourceStateRank(a) - resourceStateRank(b);
+      if (diff !== 0) return diff;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+  }
+
   function monthLabel() {
     return new Date(viewYear, viewMonth, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  }
+
+  function pickerLabel() {
+    return new Date(pickerYear, pickerMonth, 1).toLocaleDateString(undefined, {
+      month: 'long',
+      year: 'numeric'
+    });
+  }
+
+  function shiftPickerMonth(delta) {
+    const next = new Date(pickerYear, pickerMonth + delta, 1);
+    pickerYear = next.getFullYear();
+    pickerMonth = next.getMonth();
+  }
+
+  function pickDate(key) {
+    if (!key) return;
+    pickerSyncedDate = key;
+    form.date = key;
   }
 
   function monthStart() {
@@ -310,6 +370,43 @@
       .sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)));
   }
 
+  // On the calendar, bookings that start at the same time in the same area
+  // collapse into one event, whoever booked them and whenever they end.
+  function calendarClusterReservations(items) {
+    const groups = new Map();
+    for (const r of items) {
+      const area = reservationArea(r);
+      const key = `${r.startDate}|${area}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          area,
+          startDate: r.startDate,
+          endDate: r.endDate,
+          userId: r.userId,
+          user: r.user,
+          reservations: []
+        });
+      }
+      const group = groups.get(key);
+      if (String(r.endDate) > String(group.endDate)) group.endDate = r.endDate;
+      group.reservations.push(r);
+    }
+    return [...groups.values()]
+      .map((group) => ({
+        ...group,
+        title: clusterTitle(group.reservations),
+        resourceNames: [
+          ...new Set(group.reservations.map((r) => displayResourceName(r.resource)))
+        ]
+      }))
+      .sort(
+        (a, b) =>
+          String(a.startDate).localeCompare(String(b.startDate)) ||
+          String(a.area).localeCompare(String(b.area))
+      );
+  }
+
   function clusterDateKey(cluster) {
     return isoDate(new Date(cluster.startDate));
   }
@@ -358,15 +455,35 @@
         inMonth: d.getMonth() === month,
         today: key === isoDate(new Date()),
         reservations: byDay[key] || [],
-        clusters: clusterReservations(byDay[key] || [])
+        clusters: calendarClusterReservations(byDay[key] || [])
       });
     }
     return cells;
   }
 
+  $: sortedResources =
+    resourceSort === 'state'
+      ? sortResourcesByState(resources)
+      : resourceSort === 'area'
+        ? sortResourcesByArea(resources)
+        : sortToolsByName(resources);
+  // Follow the form's date (default, edited reservation, typed input) so the
+  // embedded picker always opens on the selected month.
+  $: if (form.date && form.date !== pickerSyncedDate) {
+    pickerSyncedDate = form.date;
+    const parsed = parseIsoDate(form.date);
+    if (!isNaN(parsed)) {
+      pickerYear = parsed.getFullYear();
+      pickerMonth = parsed.getMonth();
+    }
+  }
+  $: pickerDays = buildCalendar(pickerYear, pickerMonth, []);
   $: todayKey = isoDate(new Date());
-  $: calendarCells = buildCalendar(viewYear, viewMonth, reservations);
-  $: clusteredReservations = clusterReservations(reservations);
+  $: visibleReservations = areaFilter.length
+    ? reservations.filter((r) => areaFilter.includes(reservationArea(r)))
+    : reservations;
+  $: calendarCells = buildCalendar(viewYear, viewMonth, visibleReservations);
+  $: clusteredReservations = clusterReservations(visibleReservations);
   $: listClusters = clusteredReservations.filter(
     (cluster) => clusterDateKey(cluster) >= listAnchor
   );
@@ -388,7 +505,7 @@
   );
   $: pendingBusinessHours = businessHoursBetween(form.date, form.start, form.end);
 
-  const TABS = ['calendar', 'list', 'new', 'admin'];
+  const TABS = ['calendar', 'list', 'resources'];
 
   function hashTab() {
     if (typeof window === 'undefined') return '';
@@ -443,7 +560,6 @@
       const data = await api.get('/api/me');
       me = data.user;
       admin = data.admin;
-      if (tab === 'admin' && !admin) setTab('calendar');
       if (me) await loadData();
     } catch (e) {
       error = e.message;
@@ -461,9 +577,25 @@
     limitSummary = data.limits || null;
   }
 
+  const preloadedToolImages = new Set();
+
+  // Warm the browser cache for tool photos so selecting a tool never has to
+  // wait on the network (and never flashes a previously selected tool).
+  function preloadToolImages(items) {
+    if (typeof Image === 'undefined') return;
+    for (const resource of items) {
+      const url = String(resource?.imageUrl || '').trim();
+      if (!url || preloadedToolImages.has(url)) continue;
+      preloadedToolImages.add(url);
+      const img = new Image();
+      img.src = url;
+    }
+  }
+
   async function loadResources() {
     const data = await api.get('/api/resources');
     resources = data.resources || [];
+    preloadToolImages(resources);
   }
 
   async function loadAreas() {
@@ -487,7 +619,9 @@
   async function loadReservations() {
     const params = new URLSearchParams();
     const range = reservationWindow();
-    params.set('mine', allReservations ? '0' : '1');
+    // Both the calendar and the list show every reservation; other members'
+    // bookings are styled differently rather than filtered out.
+    params.set('mine', '0');
     params.set('start', range.start);
     params.set('end', range.end);
     const data = await api.get(`/api/reservations?${params.toString()}`);
@@ -531,8 +665,30 @@
   }
 
   function selectDate(key) {
-    form.date = key;
-    setTab('new');
+    openNewReservation(key);
+  }
+
+  function openNewReservation(dateKey) {
+    editingRef = '';
+    form = defaultForm();
+    if (dateKey) form.date = dateKey;
+    toolFilter = '';
+    showMore = false;
+    error = '';
+    message = '';
+    warning = '';
+    showFormModal = true;
+  }
+
+  function closeFormModal() {
+    showFormModal = false;
+    editingRef = '';
+    form = defaultForm();
+    toolFilter = '';
+    showMore = false;
+    error = '';
+    message = '';
+    warning = '';
   }
 
   function setListAnchor(key) {
@@ -548,6 +704,38 @@
 
   function jumpToToday() {
     setListAnchor(isoDate(new Date()));
+  }
+
+  function reservationArea(reservation) {
+    return String(reservation?.resource?.area || reservation?.resourceArea || '').trim();
+  }
+
+  function toggleAreaFilter(name, checked) {
+    if (!name) return;
+    if (checked) {
+      if (!areaFilter.includes(name)) areaFilter = [...areaFilter, name];
+    } else {
+      areaFilter = areaFilter.filter((area) => area !== name);
+    }
+  }
+
+  function clearAreaFilter() {
+    areaFilter = [];
+  }
+
+  function reservationBelongsToMe(reservation) {
+    const myId = String(me?.id || me?.sub || '');
+    const reservationId = String(reservation?.userId || reservation?.user?.id || '');
+    if (myId && reservationId) return myId === reservationId;
+    const myEmail = String(me?.email || '').toLowerCase();
+    const reservationEmail = String(
+      reservation?.user?.email || reservation?.userEmail || ''
+    ).toLowerCase();
+    return Boolean(myEmail) && myEmail === reservationEmail;
+  }
+
+  function clusterBelongsToMe(cluster) {
+    return (cluster?.reservations || []).some((r) => reservationBelongsToMe(r));
   }
 
   function clusterHasFocus(cluster) {
@@ -652,6 +840,8 @@
       editingRef = '';
       form = defaultForm();
       toolFilter = '';
+      showMore = false;
+      showFormModal = false;
       await loadReservations();
     } catch (e) {
       error = e.message;
@@ -671,6 +861,7 @@
       if (editingRef === ref) {
         editingRef = '';
         form = defaultForm();
+        showFormModal = false;
       }
       await loadReservations();
     } catch (e) {
@@ -679,18 +870,11 @@
   }
 
   function cancelEdit() {
-    editingRef = '';
-    form = defaultForm();
-    toolFilter = '';
-    error = '';
-    message = '';
-    warning = '';
-    setTab(editOrigin || 'calendar');
+    closeFormModal();
   }
 
   function editReservation(reservation) {
     editingRef = reservation.referenceNumber;
-    editOrigin = tab;
     form = {
       area: '',
       resourceId: String(reservation.resourceId || ''),
@@ -705,8 +889,22 @@
     message = '';
     warning = '';
     toolFilter = '';
-    setTab('new');
-    window.scrollTo(0, 0);
+    showMore = false;
+    showFormModal = true;
+  }
+
+  function handleKeydown(event) {
+    if (event.key === 'Escape') {
+      if (areaMenuOpen) areaMenuOpen = false;
+      if (showFormModal) closeFormModal();
+    }
+  }
+
+  function handleWindowClick(event) {
+    if (!areaMenuOpen) return;
+    const target = event.target;
+    if (target && typeof target.closest === 'function' && target.closest('.area-filter')) return;
+    areaMenuOpen = false;
   }
 
   onMount(() => {
@@ -720,6 +918,7 @@
 <svelte:head>
   <title>{config?.appName || 'Protohaven Reservations'}</title>
 </svelte:head>
+<svelte:window on:keydown={handleKeydown} on:click={handleWindowClick} />
 
 <div class="toast-container position-fixed top-0 end-0 p-3" style="z-index: 1080;">
   {#if message}
@@ -789,13 +988,57 @@
       <button class="btn btn-outline-secondary" on:click={logout}>Sign out</button>
     </header>
 
+    <div class="area-filter d-flex flex-wrap align-items-center gap-2 mb-3">
+      <div class="dropdown">
+        <button
+          type="button"
+          class="btn btn-sm btn-outline-secondary dropdown-toggle"
+          aria-expanded={areaMenuOpen}
+          aria-haspopup="true"
+          on:click={() => (areaMenuOpen = !areaMenuOpen)}
+        >
+          Filter by area
+        </button>
+        {#if areaMenuOpen}
+          <ul class="dropdown-menu show area-filter-menu">
+            {#each areas as a (a.name)}
+              <li>
+                <label class="dropdown-item d-flex align-items-center gap-2 mb-0">
+                  <input
+                    class="form-check-input"
+                    type="checkbox"
+                    value={a.name}
+                    checked={areaFilter.includes(a.name)}
+                    on:change={(e) => toggleAreaFilter(a.name, e.currentTarget.checked)}
+                  />
+                  <span>{a.name}</span>
+                </label>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+      {#each areaFilter as name (name)}
+        <span class="badge rounded-pill area-chip d-inline-flex align-items-center gap-1">
+          {name}
+          <button
+            type="button"
+            class="chip-remove"
+            aria-label={`Remove ${name} filter`}
+            on:click={() => toggleAreaFilter(name, false)}
+          >×</button>
+        </span>
+      {/each}
+      {#if areaFilter.length}
+        <button type="button" class="btn btn-link btn-sm p-0" on:click={clearAreaFilter}>Clear</button>
+      {/if}
+    </div>
+
     <ul class="nav nav-tabs mb-4">
       <li class="nav-item"><button class="nav-link" class:active={tab === 'calendar'} on:click={() => setTab('calendar')}>Calendar</button></li>
       <li class="nav-item"><button class="nav-link" class:active={tab === 'list'} on:click={() => setTab('list')}>Reservations</button></li>
-      <li class="nav-item"><button class="nav-link" class:active={tab === 'new'} on:click={() => setTab('new')}>New reservation</button></li>
-      {#if admin}
-        <li class="nav-item"><button class="nav-link" class:active={tab === 'admin'} on:click={() => setTab('admin')}>Resources</button></li>
-      {/if}
+      <li class="nav-item"><button class="nav-link" on:click={() => openNewReservation()}>New reservation</button></li>
+      <li class="nav-item"><button class="nav-link" class:active={tab === 'resources'} on:click={() => setTab('resources')}>Resources</button></li>
     </ul>
 
     {#if tab === 'calendar'}
@@ -816,7 +1059,7 @@
               <div class="day-number">{cell.date.getDate()}</div>
               <div class="day-reservations">
                 {#each cell.clusters.slice(0, 3) as cluster}
-                  <button class="cal-event" style={`background:${calendarBackground(cluster.reservations[0]?.resource?.color)}`} title={`${cluster.title} — click to view in reservations list`} on:click|stopPropagation={() => openInList(cluster.reservations[0])}>
+                  <button class="cal-event" class:not-mine={!clusterBelongsToMe(cluster)} style={`background:${calendarBackground(cluster.reservations[0]?.resource?.color)}`} title={`${cluster.title} — click to view in reservations list`} on:click|stopPropagation={() => openInList(cluster.reservations[0])}>
                     {fmtTime(cluster.startDate)} {cluster.title}
                     {#if cluster.reservations.length > 1}<span class="badge rounded-pill text-bg-light ms-1">{cluster.reservations.length}</span>{/if}
                   </button>
@@ -830,12 +1073,6 @@
             </div>
           {/each}
         </div>
-        {#if admin}
-          <div class="form-check mt-3">
-            <input class="form-check-input" type="checkbox" id="show-all" bind:checked={allReservations} on:change={loadReservations} />
-            <label class="form-check-label" for="show-all">Show all reservations</label>
-          </div>
-        {/if}
       </section>
     {:else if tab === 'list'}
       <section class="card shadow-sm p-3">
@@ -847,50 +1084,43 @@
             <button class="btn btn-sm btn-outline-secondary" aria-label="Next day" on:click={() => shiftListAnchor(1)}>Next ›</button>
             <button class="btn btn-sm btn-outline-primary" on:click={jumpToToday}>Today</button>
           </div>
-          {#if admin}
-            <div class="form-check mb-0">
-              <input class="form-check-input" type="checkbox" id="show-all-list" bind:checked={allReservations} on:change={loadReservations} />
-              <label class="form-check-label" for="show-all-list">Show all reservations</label>
-            </div>
-          {/if}
+          <button class="btn btn-primary" on:click={() => openNewReservation()}>New Reservation</button>
         </div>
         {#if listDaySections.length === 0}
           <p class="text-muted">No reservations from {fmtDayHeading(listAnchor)} onward.</p>
         {:else}
           <div class="table-responsive">
-            <table class="table table-hover align-middle">
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Duration</th>
-                  <th>Resource</th>
-                  <th>Title</th>
-                  {#if admin}<th>User</th>{/if}
-                  <th></th>
-                </tr>
-              </thead>
+            <table class="table table-hover align-middle" aria-label="Reservations">
               <tbody>
                 {#each listDaySections as group (group.key)}
                   <tr class="date-row" class:today={group.key === todayKey} data-day={group.key}>
-                    <th colspan={admin ? 6 : 5}>
+                    <th colspan="5">
                       <span>{fmtDayHeading(group.key)}</span>
                       {#if group.key === todayKey}<span class="badge text-bg-primary ms-2">Today</span>{/if}
                     </th>
                   </tr>
                   {#if group.clusters.length === 0}
                     <tr class="empty-row">
-                      <td colspan={admin ? 6 : 5} class="text-muted">No reservations</td>
+                      <td colspan="5" class="text-muted">No reservations</td>
                     </tr>
                   {/if}
                   {#each group.clusters as cluster (cluster.key)}
-                    <tr class="reservation-row" class:focused={clusterHasFocus(cluster)} data-reservation-ref={clusterFocusRef(cluster)} role="button" tabindex="0" on:click={() => editReservation(cluster.reservations[0])} on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}>
+                    <tr class="reservation-row" class:mine={clusterBelongsToMe(cluster)} class:other-user={!clusterBelongsToMe(cluster)} class:focused={clusterHasFocus(cluster)} data-reservation-ref={clusterFocusRef(cluster)} role="button" tabindex="0" on:click={() => editReservation(cluster.reservations[0])} on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}>
                       <td>{fmtTime(cluster.startDate)} – {fmtTime(cluster.endDate)}</td>
                       <td>{fmtDuration(cluster.startDate, cluster.endDate)}</td>
-                      <td>{cluster.resourceNames.join(', ')}</td>
+                      <td>
+                        {#each cluster.reservations as reservation, index (reservation.referenceNumber || index)}
+                          {#if index > 0}<span class="tool-sep">, </span>{/if}
+                          <button
+                            type="button"
+                            class="tool-link"
+                            title={`Edit reservation for ${displayResourceName(reservation.resource)}`}
+                            on:click|stopPropagation={() => editReservation(reservation)}
+                          >{displayResourceName(reservation.resource)}</button>
+                        {/each}
+                      </td>
                       <td>{cluster.title}</td>
-                      {#if admin}<td>{cluster.user?.email || cluster.userId}</td>{/if}
                       <td class="text-end">
-                        <button class="btn btn-sm btn-outline-secondary" on:click|stopPropagation={() => editReservation(cluster.reservations[0])}>Edit</button>
                         {#if cluster.reservations.length === 1}
                           <button class="btn btn-sm btn-outline-danger" on:click|stopPropagation={() => cancelReservation(cluster.reservations[0].referenceNumber)}>Cancel</button>
                         {/if}
@@ -903,10 +1133,18 @@
           </div>
         {/if}
       </section>
-    {:else if tab === 'new'}
-      <section class="card shadow-sm p-3 mx-auto" style="max-width: 640px;">
-        <h2 class="h4">{editingRef ? 'Edit reservation' : 'New reservation'}</h2>
-        <div class="vstack gap-3">
+    {/if}
+    {#if showFormModal}
+      <div class="modal-backdrop fade show" aria-hidden="true" on:click={closeFormModal}></div>
+      <div class="modal d-block" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="reservation-modal-title">
+        <div class="modal-dialog modal-dialog-scrollable modal-lg">
+          <div class="modal-content">
+            <div class="modal-header">
+              <h2 class="modal-title h4" id="reservation-modal-title">{editingRef ? 'Edit reservation' : 'New reservation'}</h2>
+              <button type="button" class="btn-close" aria-label="Close" on:click={closeFormModal}></button>
+            </div>
+            <div class="modal-body">
+              <div class="vstack gap-3">
           {#if editingRef}
             <div>
               <div class="form-label">Tool <span class="text-danger" aria-hidden="true">*</span></div>
@@ -927,13 +1165,15 @@
                 </div>
               </div>
               {#if selectedEditResource?.imageUrl}
-                <div class="d-flex align-items-center gap-3 p-2 mt-2 border rounded bg-light">
-                  <img class="rounded" style="width: 72px; height: 72px; object-fit: cover;" src={selectedEditResource.imageUrl} alt={selectedEditResource.name} />
-                  <div>
-                    <strong>{selectedEditResource.name}</strong>
-                    <div class="text-muted">{selectedEditResource.area || ''}</div>
+                {#key selectedEditResource.resourceId}
+                  <div class="d-flex align-items-center gap-3 p-2 mt-2 border rounded bg-light">
+                    <img class="rounded" style="width: 72px; height: 72px; object-fit: cover;" src={selectedEditResource.imageUrl} alt={selectedEditResource.name} />
+                    <div>
+                      <strong>{selectedEditResource.name}</strong>
+                      <div class="text-muted">{selectedEditResource.area || ''}</div>
+                    </div>
                   </div>
-                </div>
+                {/key}
               {/if}
             </div>
           {:else}
@@ -949,7 +1189,7 @@
                 <p class="text-muted mt-2 mb-0">This will create reservations for {selectedAreaResources.length} reservable tool(s): {selectedAreaResources.map(r => r.name).join(', ')}</p>
                 {#if selectedAreaResources.some((r) => r.imageUrl)}
                   <div class="d-flex flex-wrap gap-2 mt-2">
-                    {#each selectedAreaResources.filter((r) => r.imageUrl) as r}
+                    {#each selectedAreaResources.filter((r) => r.imageUrl) as r (r.resourceId)}
                       <figure class="card p-2 mb-0" style="width: 110px;">
                         <img class="card-img-top rounded" style="height: 74px; object-fit: cover;" src={r.imageUrl} alt={r.name} />
                         <figcaption class="small text-muted">{r.name}</figcaption>
@@ -985,7 +1225,7 @@
                 <p class="text-muted mt-2 mb-0">{selectedResources.length} tool(s) selected: {selectedResources.map(r => r.name).join(', ')}</p>
                 {#if selectedResources.some((r) => r.imageUrl)}
                   <div class="d-flex flex-wrap gap-2 mt-2">
-                    {#each selectedResources.filter((r) => r.imageUrl) as r}
+                    {#each selectedResources.filter((r) => r.imageUrl) as r (r.resourceId)}
                       <figure class="card p-2 mb-0" style="width: 110px;">
                         <img class="card-img-top rounded" style="height: 74px; object-fit: cover;" src={r.imageUrl} alt={r.name} />
                         <figcaption class="small text-muted">{r.name}</figcaption>
@@ -999,6 +1239,32 @@
           <div>
             <label class="form-label" for="form-date">Date <span class="text-danger" aria-hidden="true">*</span></label>
             <input id="form-date" class="form-control" type="date" bind:value={form.date} />
+            <div class="date-picker mt-2" role="group" aria-label="Choose a reservation date">
+              <div class="d-flex justify-content-between align-items-center mb-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="Previous month" on:click={() => shiftPickerMonth(-1)}>‹</button>
+                <strong class="small">{pickerLabel()}</strong>
+                <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="Next month" on:click={() => shiftPickerMonth(1)}>›</button>
+              </div>
+              <div class="picker-grid">
+                {#each ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as d}
+                  <div class="day-name">{d}</div>
+                {/each}
+              </div>
+              <div class="picker-grid">
+                {#each pickerDays as cell (cell.key)}
+                  <button
+                    type="button"
+                    class="picker-day"
+                    class:outside={!cell.inMonth}
+                    class:today={cell.today}
+                    class:selected={cell.key === form.date}
+                    aria-label={cell.key}
+                    aria-pressed={cell.key === form.date}
+                    on:click={() => pickDate(cell.key)}
+                  >{cell.date.getDate()}</button>
+                {/each}
+              </div>
+            </div>
           </div>
           <div class="row g-3">
             <div class="col">
@@ -1010,34 +1276,50 @@
               <input id="form-end" class="form-control" type="time" bind:value={form.end} />
             </div>
           </div>
-          {#if limitSummary}
-            <div class="card bg-light border p-3">
-              <div class="d-flex justify-content-between">
-                <span>Weekly limit</span>
-                <strong>{fmtHours(limitSummary.maxHoursPerWeek)}</strong>
-              </div>
-              <div class="d-flex justify-content-between">
-                <span>Used this week</span>
-                <strong>{fmtHours(limitSummary.usedHoursThisWeek)}</strong>
-              </div>
-              <div class="d-flex justify-content-between">
-                <span>Remaining</span>
-                <strong>{fmtHours(limitSummary.remainingHoursThisWeek)}</strong>
-              </div>
-              <div class="d-flex justify-content-between">
-                <span>This reservation</span>
-                <strong class:text-danger={limitSummary.remainingHoursThisWeek !== null && pendingBusinessHours > limitSummary.remainingHoursThisWeek}>{fmtHours(pendingBusinessHours)}</strong>
-              </div>
-            </div>
-          {/if}
-          {#if admin}
-            <div>
-              <label class="form-label" for="form-title">Title</label>
-              <input id="form-title" class="form-control" type="text" bind:value={form.title} placeholder="What are you making?" />
-            </div>
-            <div>
-              <label class="form-label" for="form-description">Description</label>
-              <textarea id="form-description" class="form-control" bind:value={form.description} rows="3" placeholder="Optional notes"></textarea>
+          <div class="d-flex align-items-center">
+            <button
+              type="button"
+              class="btn btn-link btn-sm p-0 more-toggle"
+              aria-expanded={showMore}
+              aria-controls="reservation-more"
+              on:click={() => (showMore = !showMore)}
+            >
+              <span>More</span>
+              <span class="chevron" aria-hidden="true">▾</span>
+            </button>
+          </div>
+          {#if showMore}
+            <div id="reservation-more" class="vstack gap-3">
+              {#if limitSummary}
+                <div class="card bg-light border p-3">
+                  <div class="d-flex justify-content-between">
+                    <span>Weekly limit</span>
+                    <strong>{fmtHours(limitSummary.maxHoursPerWeek)}</strong>
+                  </div>
+                  <div class="d-flex justify-content-between">
+                    <span>Used this week</span>
+                    <strong>{fmtHours(limitSummary.usedHoursThisWeek)}</strong>
+                  </div>
+                  <div class="d-flex justify-content-between">
+                    <span>Remaining</span>
+                    <strong>{fmtHours(limitSummary.remainingHoursThisWeek)}</strong>
+                  </div>
+                  <div class="d-flex justify-content-between">
+                    <span>This reservation</span>
+                    <strong class:text-danger={limitSummary.remainingHoursThisWeek !== null && pendingBusinessHours > limitSummary.remainingHoursThisWeek}>{fmtHours(pendingBusinessHours)}</strong>
+                  </div>
+                </div>
+              {/if}
+              {#if admin}
+                <div>
+                  <label class="form-label" for="form-title">Title</label>
+                  <input id="form-title" class="form-control" type="text" bind:value={form.title} placeholder="What are you making?" />
+                </div>
+                <div>
+                  <label class="form-label" for="form-description">Description</label>
+                  <textarea id="form-description" class="form-control" bind:value={form.description} rows="3" placeholder="Optional notes"></textarea>
+                </div>
+              {/if}
             </div>
           {/if}
           <div class="d-flex gap-2">
@@ -1053,13 +1335,26 @@
               </button>
             {/if}
           </div>
+              <p class="form-text text-danger mb-0 required-note"><span aria-hidden="true">*</span> indicates required fields</p>
+              </div>
+            </div>
+          </div>
         </div>
-      </section>
-    {:else if tab === 'admin' && admin}
+      </div>
+    {/if}
+    {#if tab === 'resources'}
       <section class="card shadow-sm p-3">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
           <h2 class="h4 mb-0">Resources</h2>
-          <span class="text-muted">{resources.length} resource(s)</span>
+          <div class="d-flex align-items-center gap-3">
+            <label class="form-label mb-0 small" for="resource-sort">Sort by</label>
+            <select id="resource-sort" class="form-select form-select-sm resource-sort" bind:value={resourceSort}>
+              <option value="name">Name (A–Z)</option>
+              <option value="area">Area</option>
+              <option value="state">Tool state</option>
+            </select>
+            <span class="text-muted">{resources.length} resource(s)</span>
+          </div>
         </div>
         <p class="text-muted small mb-3">
           Tool availability is managed in Airtable.
@@ -1076,7 +1371,7 @@
               </tr>
             </thead>
             <tbody>
-              {#each resources as r}
+              {#each sortedResources as r}
                 <tr>
                   <td>{r.name}</td>
                   <td>{r.area || ''}</td>
@@ -1098,8 +1393,97 @@
 {/if}
 
 <style>
+  .resource-sort { width: 10rem; }
+  .tool-link {
+    border: 0;
+    background: none;
+    padding: 0;
+    color: #0b5c72;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .tool-link:hover,
+  .tool-link:focus-visible { color: #063a4a; }
+  .tool-sep { color: #6c757d; }
+  .area-filter-menu {
+    position: absolute;
+    z-index: 1040;
+    min-width: 12rem;
+    max-height: 18rem;
+    overflow-y: auto;
+  }
+  .area-chip {
+    background: #0b5c72;
+    color: #fff;
+    font-weight: 600;
+    padding: 0.3rem 0.6rem;
+  }
+  .chip-remove {
+    border: 0;
+    background: transparent;
+    color: #fff;
+    font-size: 1rem;
+    line-height: 1;
+    padding: 0 0.1rem;
+  }
+  .chip-remove:hover { color: #cfe9f2; }
+  .required-note { font-size: 0.85rem; }
+  .more-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    text-decoration: none;
+    font-weight: 600;
+  }
+  .more-toggle .chevron {
+    display: inline-block;
+    line-height: 1;
+    transition: transform 0.15s ease;
+  }
+  .more-toggle[aria-expanded='true'] .chevron { transform: rotate(180deg); }
+  .date-picker {
+    border: 1px solid #dee2e6;
+    border-radius: 0.375rem;
+    padding: 0.5rem;
+    max-width: 20rem;
+    background: #fff;
+  }
+  .picker-grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 2px;
+  }
+  .picker-grid .day-name {
+    text-align: center;
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: #6c757d;
+    padding: 0.1rem 0;
+  }
+  .picker-day {
+    border: 0;
+    background: transparent;
+    border-radius: 4px;
+    padding: 0.25rem 0;
+    font-size: 0.8rem;
+    color: #212529;
+    line-height: 1.2;
+  }
+  .picker-day:hover { background: #e9ecef; }
+  .picker-day.outside { color: #adb5bd; }
+  .picker-day.today { box-shadow: inset 0 0 0 1px var(--bs-primary, #68c8e1); }
+  .picker-day.selected {
+    background: #0b5c72;
+    color: #fff;
+  }
+  .picker-day.selected.outside { color: #fff; }
   .reservation-row { cursor: pointer; }
-  .reservation-row.focused { background-color: #fff3cd; }
+  .reservation-row.mine > td { background-color: #eef8fc; }
+  .reservation-row.mine > td:first-child {
+    box-shadow: inset 3px 0 0 var(--bs-primary, #68c8e1);
+  }
+  .reservation-row.other-user > td { color: #6c757d; }
+  .reservation-row.focused > td { background-color: #fff3cd; }
   .list-date-input { width: 11rem; }
   .date-row th {
     background: #f8f9fa;
@@ -1177,6 +1561,10 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+  .cal-event.not-mine {
+    filter: grayscale(1);
+    opacity: 0.55;
   }
   .more {
     border: 0;
