@@ -583,6 +583,16 @@ describe('reservations app', () => {
     cy.contains('.selected-tool', 'Table Saw')
       .find('.selected-tool-status')
       .should('have.text', 'Working Normally');
+    // The colour dot from the tool checklist repeats beside each selected tool.
+    cy.contains('.selected-tool', 'Table Saw')
+      .find('.selected-tool-name .status-dot')
+      .should('have.class', 'dot-green');
+    cy.contains('.selected-tool', 'Band Saw')
+      .find('.selected-tool-name .status-dot')
+      .should('have.class', 'dot-yellow');
+    cy.contains('.selected-tool', 'Planer')
+      .find('.selected-tool-name .status-dot')
+      .should('have.class', 'dot-green');
     cy.contains('.selected-tool', 'Band Saw')
       .find('.selected-tool-status')
       .should('have.text', 'Needs a new blade');
