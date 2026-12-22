@@ -14,9 +14,10 @@ Scheduler-compatible API for `api.protohaven.org`.
 The booking form picks tools from one filterable list. Each row carries the
 tool's photo, colour state and `Status Message`, with the checkbox in the row
 (tutorial and maintenance-history links live in the photo lightbox and the
-Tools tab instead). Every area is listed at the bottom of the same menu: typing
+Tools tab instead). Areas are listed at the bottom of the same menu: typing
 an area name narrows the menu to it, and clicking it ticks all of that area's
-reservable tools.
+reservable tools. Areas that hold only a single tool are left out, since that
+tool is already right there in the list.
 
 Below the date/time fields, a slim Gantt-style timeline plots the existing
 reservations of the selected tools against vertical start and end anchors for
@@ -27,6 +28,11 @@ block submission until the time or tool selection changes.
 The Reservations list reuses the same timeline below each day's section header,
 with a current-time anchor on today's entry. Hovering a bar, a row label or an
 anchor highlights the matching reservation rows in the list below.
+
+Every signed-in member sees everyone's reservations on the calendar, in the
+list and on the timelines, but only admins (and the owner) see who a booking
+belongs to: for other members the API returns the booking's times and tools
+with the owner's name, email and free-text title/description blanked out.
 
 ## Run with Docker
 
@@ -284,7 +290,10 @@ When enabled, the background scheduler polls `Reservations/` from that Booked
 API at startup and roughly every 30 minutes with a small random offset. Imported
 reservations are stamped with `source=booked`, upserted by reference number, and
 stale imported rows in the sync window are removed. Local reservations are never
-modified by the sync.
+modified by the sync. Booked's reservation payloads usually carry only a
+`userId`, so the sync also reads `Users/` to turn those ids into member names
+(refreshed at most every six hours, and skipped for the run if that lookup
+fails).
 
 ## Airtable resources
 

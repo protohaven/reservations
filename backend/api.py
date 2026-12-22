@@ -67,14 +67,60 @@ def reservations():
     user = current_user()
     if not user:
         return jsonify({"error": "authentication required"}), 401
+    viewer_id = str(user.get("id") or user.get("sub") or "")
+    rows = list_reservations(
+        start=start, end=end, user_id=viewer_id if only_mine else None
+    )
     if not user.get("isAdmin"):
-        user_id = str(user.get("id") or user.get("sub"))
-    elif only_mine:
-        user_id = str(user.get("id") or user.get("sub"))
-    else:
-        user_id = None
-    rows = list_reservations(start=start, end=end, user_id=user_id)
+        rows = [_without_owner_pii(row, user) for row in rows]
     return jsonify({"reservations": rows})
+
+
+def _is_own_reservation(row: dict, viewer: dict) -> bool:
+    """Whether ``row`` belongs to the signed-in ``viewer``."""
+    viewer_id = str(viewer.get("id") or viewer.get("sub") or "")
+    user = row.get("user") or {}
+    owner_id = str(row.get("userId") or user.get("id") or "")
+    if viewer_id and owner_id and viewer_id == owner_id:
+        return True
+    # Imported bookings carry the Booked user id rather than the OIDC id, so
+    # fall back to the email address when both sides have one.
+    viewer_email = str(viewer.get("email") or "").strip().lower()
+    owner_email = str(row.get("userEmail") or user.get("email") or "").strip().lower()
+    return bool(viewer_email) and viewer_email == owner_email
+
+
+def _without_owner_pii(row: dict, viewer: dict) -> dict:
+    """Hide another member's details from a non-admin viewer.
+
+    Everybody's bookings stay on the calendar (so members can see when a tool
+    is busy), but the owner's name, email and free-text title/description are
+    only shown to admins and to the owner themselves. The owner id is kept so
+    the UI can still tell the viewer's own bookings apart.
+    """
+    if _is_own_reservation(row, viewer):
+        return row
+    user = dict(row.get("user") or {})
+    user.update(
+        {
+            "email": "",
+            "emailAddress": "",
+            "name": "",
+            "firstName": "",
+            "lastName": "",
+        }
+    )
+    return {
+        **row,
+        "user": user,
+        "userName": "",
+        "userEmail": "",
+        # Non-admin bookings store the owner's name as their title, so the
+        # title is replaced with the generic placeholder the UI already treats
+        # as "show the tool instead".
+        "title": "Reservation",
+        "description": "",
+    }
 
 
 @bp.post("/reservations")

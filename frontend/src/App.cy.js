@@ -1971,9 +1971,10 @@ describe('reservations app', () => {
     mountApp({ hash: 'calendar' });
     openNewReservationModal();
 
-    // Areas sit at the bottom of the tool menu, below every tool row.
-    cy.get('.area-option').should('have.length', 2);
-    cy.get('.area-option').last().should('contain', 'Woodshop');
+    // Areas sit at the bottom of the tool menu, below every tool row. Metal
+    // holds only Old Mill, so it is left out of the area shortcuts.
+    cy.get('.area-option').should('have.length', 1).and('contain', 'Woodshop');
+    cy.get('.area-option').should('not.contain', 'Metal');
     cy.contains('.area-option', 'Woodshop')
       .find('.area-option-tools')
       .should('contain', 'Table Saw')
@@ -2056,6 +2057,54 @@ describe('reservations app', () => {
       expect(interception.request.body.title).to.equal('Ada Lovelace');
       expect(interception.request.body.description).to.equal('');
     });
+  });
+
+  it('shows other members bookings to non-admins without naming them', () => {
+    // The API blanks the owner's details on other members' bookings for
+    // non-admin viewers; the UI still plots them and labels them by tool.
+    const othersBooking = reservationFixture({
+      referenceNumber: 'R7',
+      resourceId: 3,
+      userId: 'user-2',
+      user: { id: 'user-2', email: '', name: '' },
+      userEmail: '',
+      userName: '',
+      title: 'Reservation',
+      description: '',
+      startDate: relativeIso(0, 13, 0),
+      endDate: relativeIso(0, 15, 0),
+      resource: { ...resourceSnapshot(3), resourceId: 3 }
+    });
+    mountApp({
+      hash: 'calendar',
+      admin: false,
+      // Only Ada's own bookings plus the redacted one from another member.
+      reservations: () => [
+        othersBooking,
+        ...reservationFixtures().filter((r) => r.userId === 'user-1')
+      ]
+    });
+
+    // No member name reaches the calendar or the list.
+    cy.get('.cal-event').should('have.length.at.least', 1);
+    cy.get('.cal-event').should('contain', 'Band Saw').and('not.contain', 'Grace Hopper');
+    cy.get('body').should('not.contain', 'Grace Hopper');
+
+    cy.contains('button.nav-link', 'Reservations').click();
+    cy.contains('tbody tr.reservation-row', 'Band Saw').should('be.visible');
+    cy.contains('tbody tr.reservation-row', 'Ada Lovelace').should('be.visible');
+    cy.get('tbody').should('not.contain', 'Grace Hopper');
+
+    // The list's New Reservation button opens on the viewed day (today), so
+    // the modal timeline shows the other member's booking there by tool and
+    // time only — never by name.
+    openNewReservationModal();
+    cy.get('input[type="checkbox"][value="3"]').scrollIntoView().check();
+    cy.get('[data-gantt="modal"] [data-gantt-row="3"] .gantt-bar').trigger('mouseenter');
+    cy.get('[data-gantt="modal"] .gantt-tooltip.show')
+      .should('contain', 'Band Saw')
+      .and('contain', '1:00 PM')
+      .and('not.contain', '·');
   });
 
   it('edits and cancels an existing reservation from the list', () => {
@@ -2633,8 +2682,10 @@ describe('reservations app', () => {
     mountApp({ hash: 'calendar', resources, areas });
     openNewReservationModal();
 
-    // Every area is offered at the bottom of the menu, with the tools it holds.
-    cy.get('.area-option').should('have.length', 3);
+    // Every area holding more than one tool is offered at the bottom of the
+    // menu, with the tools it holds.
+    cy.get('.area-option').should('have.length', 2);
+    cy.get('.area-option').should('not.contain', 'Metal');
     cy.contains('.area-option', 'Forge')
       .find('.area-option-tools')
       .should('contain', 'Forge')
