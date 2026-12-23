@@ -10,6 +10,7 @@ from .notifications import notify_cancellation
 from .resource_cache import cache as resource_cache
 from .services import (
     LimitError,
+    area_color,
     can_bypass_limits,
     grouped_resources,
     make_reservations,
@@ -41,6 +42,7 @@ def areas():
             "areas": [
                 {
                     "name": area,
+                    "color": area_color(resources),
                     "resources": resources,
                 }
                 for area, resources in grouped.items()

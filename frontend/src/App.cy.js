@@ -132,13 +132,56 @@ function nextReservationLabel(iso) {
   return `${day}, ${time}`;
 }
 
-function luminanceOf(cssColor) {
-  const [r, g, b] = cssColor.match(/\d+/g).slice(0, 3).map(Number);
+function channelsOf(cssColor) {
+  return cssColor.match(/\d+/g).slice(0, 3).map(Number);
+}
+
+// A colour's chroma (brightest channel minus darkest): smaller means less
+// saturated, which is how other members' bookings are de-emphasised.
+function chromaOf(cssColor) {
+  const channels = channelsOf(cssColor);
+  return Math.max(...channels) - Math.min(...channels);
+}
+
+function relativeLuminanceOf(cssColor) {
   const channel = (value) => {
     const c = value / 255;
     return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
   };
+  const [r, g, b] = channelsOf(cssColor);
   return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+}
+
+function contrastRatioOf(foreground, background) {
+  const a = relativeLuminanceOf(foreground);
+  const b = relativeLuminanceOf(background);
+  const [high, low] = a >= b ? [a, b] : [b, a];
+  return (high + 0.05) / (low + 0.05);
+}
+
+// Mirrors the day heading the reservations list shows above a single day.
+function dayHeading(key) {
+  const { year, month, day } = keyParts(key);
+  return new Intl.DateTimeFormat(LOCALE, {
+    timeZone: 'UTC',
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric'
+  }).format(new Date(Date.UTC(year, month, day)));
+}
+
+// The reservations list shows one day at a time, so specs that assert on
+// fixtures booked on a later day scrub the day strip there first.
+function openListDay(dayKey = isoKeyForOffset(1)) {
+  cy.get(`.day-scrubber [data-scrub-day="${dayKey}"]`).click();
+  cy.get(`.day-scrubber [data-scrub-day="${dayKey}"]`).should('have.class', 'active');
+}
+
+// Phones hide the day strip, so the date field does the stepping there.
+function openListDayByDate(dayKey) {
+  cy.get('input.list-date-input').invoke('val', dayKey).trigger('change');
+  cy.get('input.list-date-input').should('have.value', dayKey);
+  cy.get('.day-view-heading h3').should('have.text', dayHeading(dayKey));
 }
 
 function resourcesFixture() {
@@ -402,6 +445,7 @@ describe('reservations app', () => {
 
   it('shows duration and clustered tool names in a headerless list view', () => {
     mountApp({ hash: 'list' });
+    openListDay();
 
     cy.get('table thead').should('not.exist');
     cy.contains('th', 'Time').should('not.exist');
@@ -414,24 +458,34 @@ describe('reservations app', () => {
       .and('contain', 'Ada Lovelace')
       .and('not.contain', '2 tools')
       .and('not.contain', 'grace@example.org');
+
+    // The next day's booking is a scrub away, with its own duration.
+    openListDay(isoKeyForOffset(2));
     cy.contains('tbody tr.reservation-row', 'Grace Hopper').should('contain', '2h 30m');
   });
 
-  it('groups reservations under date sections with time-only rows', () => {
+  it('gives the one viewed day the whole list with time-only rows', () => {
     mountApp({ hash: 'list' });
 
+    // Today is the default day, badged as such.
+    cy.get('.day-view-heading').should('contain', 'Today');
+    cy.get('input.list-date-input').should('have.value', isoKeyForOffset(0));
+
     const dayKey = isoKeyForDay(futureDay(1));
-    cy.get(`tr.date-row[data-day="${dayKey}"]`).should('be.visible');
+    openListDay(dayKey);
+    cy.get('.day-view-heading h3').should('have.text', dayHeading(dayKey));
     cy.contains('tr.reservation-row', 'Table Saw')
       .find('td')
       .first()
       .invoke('text')
       .should('match', /^\s*10:00\s?[AP]M\s–\s12:00\s?[AP]M\s*$/i);
 
-    cy.get('tr.date-row.today').should('contain', 'Today');
+    // The day after's booking is a scrub away rather than stacked below.
+    cy.get('tr.reservation-row').should('have.length', 1);
+    cy.get('tbody').should('not.contain', 'Band Saw');
   });
 
-  it('includes empty reservation days in the list agenda', () => {
+  it('shows one day at a time and marks the booked days on a horizontal strip', () => {
     mountApp({
       hash: 'list',
       reservations: () => [
@@ -450,13 +504,87 @@ describe('reservations app', () => {
       ]
     });
 
-    // Today, tomorrow (empty) and the day after each get their own section.
-    cy.get('tr.date-row').should('have.length', 3);
-    cy.get(`tr.date-row[data-day="${isoKeyForOffset(0)}"]`).should('be.visible');
-    cy.get(`tr.date-row[data-day="${isoKeyForOffset(1)}"]`).should('be.visible');
-    cy.get(`tr.date-row[data-day="${isoKeyForOffset(2)}"]`).should('be.visible');
-    cy.get('tr.empty-row').should('have.length', 1).and('contain', 'No reservations');
-    cy.get('tr.reservation-row').should('have.length', 2);
+    // Two weeks of days run left to right, with today's chip active.
+    cy.get('.day-scrubber [data-scrub-day]').should('have.length', 14);
+    cy.get(`[data-scrub-day="${isoKeyForOffset(0)}"]`)
+      .should('have.class', 'active')
+      .and('have.class', 'today')
+      .and('have.class', 'booked');
+    cy.get(`[data-scrub-day="${isoKeyForOffset(1)}"]`).should('not.have.class', 'booked');
+    cy.get(`[data-scrub-day="${isoKeyForOffset(2)}"]`).should('have.class', 'booked');
+
+    // Only today's booking is on screen.
+    cy.contains('tr.reservation-row', 'Table Saw').should('have.length', 1);
+    cy.get('tbody').should('not.contain', 'Planer');
+
+    // Stepping to the empty day in between shows it as empty, timeline and all.
+    cy.get(`[data-scrub-day="${isoKeyForOffset(1)}"]`).click();
+    cy.get(`[data-scrub-day="${isoKeyForOffset(1)}"]`).should('have.class', 'active');
+    cy.get('.empty-day').should('contain', 'No reservations');
+    cy.get('tr.reservation-row').should('not.exist');
+    cy.get('[data-gantt="day"]').should('not.exist');
+
+    // Dragging across the strip scrubs the days left to right. Pointer events
+    // are dispatched at the centre of the day being dragged to: cy.trigger()
+    // moves the point to the element's own middle, and the strip slides on a
+    // narrow screen, so the chip is scrolled into view first.
+    cy.get(`[data-scrub-day="${isoKeyForOffset(2)}"]`).then(($target) => {
+      $target[0].scrollIntoView({ block: 'nearest', inline: 'center' });
+    });
+    cy.window().then((win) => {
+      const doc = win.document;
+      const chip = (key) => doc.querySelector(`[data-scrub-day="${key}"]`);
+      const centre = (key) => {
+        const rect = chip(key).getBoundingClientRect();
+        return [Math.round(rect.left + rect.width / 2), Math.round(rect.top + rect.height / 2)];
+      };
+      const fire = (type, target, [x, y]) =>
+        target.dispatchEvent(
+          new win.PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            clientX: x,
+            clientY: y,
+            pointerId: 1,
+            pointerType: 'mouse',
+            button: 0
+          })
+        );
+      fire('pointerdown', chip(isoKeyForOffset(1)), centre(isoKeyForOffset(1)));
+      fire('pointermove', doc.body, centre(isoKeyForOffset(2)));
+    });
+    cy.get(`[data-scrub-day="${isoKeyForOffset(2)}"]`).should('have.class', 'active');
+    cy.get('.day-view-heading h3').should('have.text', dayHeading(isoKeyForOffset(2)));
+
+    // Releasing the pointer ends the scrub: moving over other days no longer
+    // changes the day on screen.
+    cy.window().then((win) => {
+      const doc = win.document;
+      const chip = doc.querySelector(`[data-scrub-day="${isoKeyForOffset(0)}"]`);
+      chip.scrollIntoView({ block: 'nearest', inline: 'center' });
+      const rect = chip.getBoundingClientRect();
+      doc.body.dispatchEvent(
+        new win.PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'mouse' })
+      );
+      doc.body.dispatchEvent(
+        new win.PointerEvent('pointermove', {
+          bubbles: true,
+          clientX: Math.round(rect.left + rect.width / 2),
+          clientY: Math.round(rect.top + rect.height / 2),
+          pointerId: 1,
+          pointerType: 'mouse',
+          button: 0
+        })
+      );
+    });
+    cy.get(`[data-scrub-day="${isoKeyForOffset(2)}"]`).should('have.class', 'active');
+    cy.get('.day-view-heading h3').should('have.text', dayHeading(isoKeyForOffset(2)));
+
+    // The Prev/Next buttons step a day at a time and keep the strip in step.
+    cy.contains('button', /Next/).click();
+    cy.get(`[data-scrub-day="${isoKeyForOffset(3)}"]`).should('have.class', 'active');
+    cy.contains('button', /Prev/).click();
+    cy.get(`[data-scrub-day="${isoKeyForOffset(2)}"]`).should('have.class', 'active');
   });
 
   it('prefills a new reservation from the list to the day being viewed', () => {
@@ -467,9 +595,10 @@ describe('reservations app', () => {
     cy.get('input.list-date-input').invoke('val', viewedDay).trigger('change');
     cy.wait('@emptyDay');
 
-    // The viewed day is listed even when nothing is booked on it.
-    cy.get(`tr.date-row[data-day="${viewedDay}"]`).should('be.visible');
-    cy.get('tr.empty-row').should('contain', 'No reservations');
+    // The viewed day is on screen even when nothing is booked on it.
+    cy.get('.day-view-heading h3').should('have.text', dayHeading(viewedDay));
+    cy.get('.empty-day').should('contain', 'No reservations');
+    cy.get(`[data-scrub-day="${viewedDay}"]`).should('have.class', 'active');
 
     cy.contains('button.btn-primary', 'New Reservation').click();
     cy.get('.modal[role="dialog"]').should('be.visible');
@@ -489,8 +618,9 @@ describe('reservations app', () => {
       reservations: () => [...reservationFixtures(), pastReservation]
     });
 
-    cy.contains('tr.reservation-row', 'Table Saw').should('be.visible');
-    cy.get('tbody').should('not.contain', 'Past Person');
+    // The list opens on today, so neither the past booking nor tomorrow's shows.
+    cy.get('.day-view-heading').should('contain', 'Today');
+    cy.get('body').should('not.contain', 'Past Person');
 
     const yesterdayKey = isoKeyForOffset(-1);
     cy.intercept('GET', '**/api/reservations*', {
@@ -499,17 +629,23 @@ describe('reservations app', () => {
     cy.get('input[type="date"]').invoke('val', yesterdayKey).trigger('change');
     cy.wait('@past').then((interception) => {
       const params = new URL(interception.request.url).searchParams;
-      expect(params.get('start')).to.equal(`${yesterdayKey}T00:00:00`);
+      // A week of slack before the anchor keeps stepping back a day or two
+      // from refetching, and the list still reaches a month ahead.
+      expect(params.get('start')).to.equal(`${shiftKey(yesterdayKey, -7)}T00:00:00`);
+      expect(params.get('end')).to.equal(`${shiftKey(yesterdayKey, 30)}T23:59:59`);
     });
-    cy.contains('tr.date-row.today', 'Today').should('be.visible');
     cy.contains('tr.reservation-row', 'Past Person').should('be.visible');
+    cy.get('.day-view-heading h3').should('have.text', dayHeading(yesterdayKey));
 
+    // Live in the past, today is only a button away.
     cy.contains('button', 'Today').click();
     cy.get('input[type="date"]').should('have.value', isoKeyForOffset(0));
+    cy.get('.day-view-heading').should('contain', 'Today');
   });
 
   it('lists every reservation with the current user\'s own rows highlighted', () => {
     mountApp({ hash: 'list' });
+    openListDay();
 
     cy.get('#show-all-list').should('not.exist');
     cy.contains('label', 'Show all reservations').should('not.exist');
@@ -521,14 +657,18 @@ describe('reservations app', () => {
       .first()
       .invoke('css', 'background-color')
       .should('not.equal', 'rgba(0, 0, 0, 0)');
+    // Another member's booking lands on its own day, flagged as not mine.
+    openListDay(isoKeyForOffset(2));
     cy.contains('tr.reservation-row', 'Grace Hopper')
       .should('have.class', 'other-user')
       .and('not.have.class', 'mine');
 
+    // Stepping to a day outside the fetched window reloads with every
+    // member's reservations (mine=0), not just the signed-in member's own.
     cy.intercept('GET', '**/api/reservations*', {
       body: { reservations: reservationFixtures() }
     }).as('listReload');
-    cy.contains('button', 'Today').click();
+    cy.get('input.list-date-input').invoke('val', isoKeyForOffset(20)).trigger('change');
     cy.wait('@listReload').then((interception) => {
       const params = new URL(interception.request.url).searchParams;
       expect(params.get('mine')).to.equal('0');
@@ -553,19 +693,20 @@ describe('reservations app', () => {
           resourceId: 1,
           userId: 'user-3',
           title: 'Reservation',
-          startDate: localIso(futureDay(2), 10, 0),
-          endDate: localIso(futureDay(2), 12, 0)
+          startDate: localIso(futureDay(1), 10, 0),
+          endDate: localIso(futureDay(1), 12, 0)
         }),
         reservationFixture({
           referenceNumber: 'B3',
           resourceId: 2,
           userId: 'user-3',
           title: 'Reservation',
-          startDate: localIso(futureDay(2), 10, 0),
-          endDate: localIso(futureDay(2), 12, 0)
+          startDate: localIso(futureDay(1), 10, 0),
+          endDate: localIso(futureDay(1), 12, 0)
         })
       ]
     });
+    openListDay();
 
     cy.get('tr.reservation-row').eq(0).find('td').eq(3).should('have.text', 'Table Saw');
     cy.get('tr.reservation-row')
@@ -637,19 +778,22 @@ describe('reservations app', () => {
       .and('contain', '12:00 PM – 1:00 PM');
   });
 
-  it('keeps white calendar text readable over light area colours', () => {
+  it('picks readable text over each area colour', () => {
     mountApp({ hash: 'calendar' });
 
-    cy.contains('button.cal-event', 'Ada Lovelace')
-      .invoke('css', 'background-color')
-      .then((background) => {
-        expect(luminanceOf(background)).to.be.at.most(0.2);
+    // Woodshop's light blue takes dark text, Metal's red takes white; both
+    // clear the contrast bar instead of every block being darkened to suit
+    // white text.
+    cy.get('button.cal-event').should('have.length.at.least', 2);
+    cy.get('button.cal-event').then(($events) => {
+      [...$events].forEach((event) => {
+        const style = window.getComputedStyle(event);
+        expect(
+          contrastRatioOf(style.color, style.backgroundColor),
+          `${event.textContent.trim()} text on its area colour`
+        ).to.be.at.least(4.5);
       });
-    cy.contains('button.cal-event', 'Grace Hopper')
-      .invoke('css', 'background-color')
-      .then((background) => {
-        expect(luminanceOf(background)).to.be.at.most(0.2);
-      });
+    });
   });
 
   it('groups calendar events that start at the same time in the same area', () => {
@@ -707,16 +851,33 @@ describe('reservations app', () => {
       });
   });
 
-  it('mutes other members\' calendar events instead of toggling a show-all checkbox', () => {
+  it('desaturates other members\' calendar events instead of toggling a show-all checkbox', () => {
     mountApp({ hash: 'calendar' });
 
     cy.get('#show-all').should('not.exist');
     cy.contains('label', 'Show all reservations').should('not.exist');
+    cy.contains('button.cal-event', 'Ada Lovelace')
+      .should('have.class', 'mine')
+      .and('not.have.class', 'not-mine');
+
+    // Ada's and Grace's bookings are both in Woodshop, so they carry the same
+    // hue; the other member's block arrives slightly desaturated — still
+    // colourful, never greyed out.
     cy.contains('button.cal-event', 'Grace Hopper')
       .should('have.class', 'not-mine')
+      .and('not.have.class', 'mine')
+      .invoke('css', 'background-color')
+      .then((theirs) => {
+        cy.contains('button.cal-event', 'Ada Lovelace')
+          .invoke('css', 'background-color')
+          .then((mine) => {
+            expect(chromaOf(theirs)).to.be.greaterThan(10);
+            expect(chromaOf(theirs)).to.be.lessThan(chromaOf(mine));
+          });
+      });
+    cy.contains('button.cal-event', 'Grace Hopper')
       .invoke('css', 'filter')
-      .should('contain', 'grayscale');
-    cy.contains('button.cal-event', 'Ada Lovelace').should('not.have.class', 'not-mine');
+      .should('not.contain', 'grayscale');
 
     // The calendar now always asks for every reservation.
     cy.intercept('GET', '**/api/reservations*', {
@@ -890,6 +1051,7 @@ describe('reservations app', () => {
 
   it('validates a multi-day end date on change while editing', () => {
     mountApp({ hash: 'list' });
+    openListDay();
     cy.contains('tbody tr.reservation-row', 'Table Saw').find('td').first().click();
     cy.contains('.modal-title', 'Edit reservation').should('be.visible');
 
@@ -1070,6 +1232,7 @@ describe('reservations app', () => {
     // The edit modal shows the same Status Message.
     cy.get('.modal .btn-close').click();
     cy.contains('button.nav-link', 'Reservations').click();
+    openListDay();
     cy.contains('tbody tr.reservation-row', 'Table Saw').find('td').first().click();
     cy.contains('.modal .selected-tool', 'Table Saw')
       .scrollIntoView()
@@ -1117,6 +1280,7 @@ describe('reservations app', () => {
   it('ticks every tool of the booking being edited in the one picker', () => {
     cy.viewport(1280, 900);
     mountApp({ hash: 'list' });
+    openListDay();
     cy.contains('tbody tr.reservation-row', 'Table Saw').find('td').first().click();
 
     cy.contains('.modal-title', 'Edit reservation').should('be.visible');
@@ -1227,6 +1391,7 @@ describe('reservations app', () => {
   it('pins the reservation action buttons to the modal footer', () => {
     cy.viewport(1280, 600);
     mountApp({ hash: 'list' });
+    openListDay();
     cy.contains('tbody tr.reservation-row', 'Table Saw').find('td').first().click();
 
     cy.get('.modal .modal-footer').then(($footer) => {
@@ -1491,6 +1656,7 @@ describe('reservations app', () => {
 
   it('filters reservations by tool from the top-level tool filter', () => {
     mountApp({ hash: 'list' });
+    openListDay();
 
     cy.contains('button', 'Filter by tool').click();
     cy.get('.tool-filter-menu input[value="1"]').check();
@@ -1499,10 +1665,14 @@ describe('reservations app', () => {
     cy.get('tbody').should('not.contain', 'Planer');
     cy.get('tbody').should('not.contain', 'Band Saw');
 
-    // Adding a second tool union-filters both.
+    // Adding a second tool union-filters both; Band Saw's booking is the day
+    // after, a scrub further along the strip.
     cy.get('.tool-filter-menu input[value="3"]').check();
     cy.get('.tool-chip').should('have.length', 2);
+    cy.get('h1').click();
+    openListDay(isoKeyForOffset(2));
     cy.contains('tr.reservation-row', 'Band Saw').should('be.visible');
+    cy.get('tbody').should('not.contain', 'Table Saw');
 
     // The filter also narrows the calendar.
     cy.contains('button.nav-link', 'Calendar').click();
@@ -1525,6 +1695,8 @@ describe('reservations app', () => {
     cy.location('hash').should('eq', '#list');
     cy.get('.nav-tabs .nav-link.active').should('contain', 'Reservations');
     cy.get('.tool-chip').should('have.length', 1).and('contain', 'Band Saw');
+    // Band Saw is booked the day after tomorrow; the strip scrubs there.
+    openListDay(isoKeyForOffset(2));
     cy.contains('tr.reservation-row', 'Band Saw').should('be.visible');
     cy.get('tbody').should('not.contain', 'Table Saw');
     cy.contains('.tab-bar button', 'Filter by tool').click();
@@ -1568,6 +1740,7 @@ describe('reservations app', () => {
     cy.location('hash').should('eq', '#list');
     cy.get('.nav-tabs .nav-link.active').should('contain', 'Reservations');
     cy.get('.area-chip').should('have.length', 1).and('contain', 'Metal');
+    openListDay();
     cy.contains('tr.reservation-row', 'Metal Worker').should('be.visible');
     cy.get('tbody').should('not.contain', 'Table Saw');
     cy.contains('.tab-bar button', 'Filter by area').click();
@@ -1661,6 +1834,7 @@ describe('reservations app', () => {
     cy.get('.area-filter-menu').should('not.exist');
     cy.contains('button.nav-link', 'Reservations').click();
     cy.get('.area-chip').should('have.length', 2);
+    openListDay();
     cy.contains('tr.reservation-row', 'Metal Worker').should('be.visible');
     cy.contains('tr.reservation-row', 'Table Saw').should('be.visible');
 
@@ -1697,6 +1871,7 @@ describe('reservations app', () => {
     cy.get('.area-chip').should('have.length', 2);
     cy.contains('.area-chip:not(.tool-chip)', 'Woodshop').should('be.visible');
     cy.contains('.tool-chip', 'Table Saw').should('be.visible');
+    openListDay();
     cy.contains('tr.reservation-row', 'Table Saw').should('be.visible');
     cy.get('tbody').should('not.contain', 'Planer');
     cy.get('tbody').should('not.contain', 'Band Saw');
@@ -2091,13 +2266,18 @@ describe('reservations app', () => {
     cy.get('body').should('not.contain', 'Grace Hopper');
 
     cy.contains('button.nav-link', 'Reservations').click();
+    // The redacted booking is on today's list; Ada's own are a scrub later.
     cy.contains('tbody tr.reservation-row', 'Band Saw').should('be.visible');
+    cy.get('tbody').should('not.contain', 'Grace Hopper');
+    openListDay();
     cy.contains('tbody tr.reservation-row', 'Ada Lovelace').should('be.visible');
     cy.get('tbody').should('not.contain', 'Grace Hopper');
 
-    // The list's New Reservation button opens on the viewed day (today), so
-    // the modal timeline shows the other member's booking there by tool and
-    // time only — never by name.
+    // The list's New Reservation button opens on the viewed day, so back to
+    // today: the modal timeline shows the other member's booking there by
+    // tool and time only — never by name.
+    cy.contains('button', 'Today').click();
+    cy.get('.day-view-heading').should('contain', 'Today');
     openNewReservationModal();
     cy.get('input[type="checkbox"][value="3"]').scrollIntoView().check();
     cy.get('[data-gantt="modal"] [data-gantt-row="3"] .gantt-bar').trigger('mouseenter');
@@ -2109,6 +2289,7 @@ describe('reservations app', () => {
 
   it('edits and cancels an existing reservation from the list', () => {
     mountApp({ hash: 'list' });
+    openListDay();
 
     cy.contains('tbody tr.reservation-row', 'Table Saw').find('td').first().click();
     cy.location('hash').should('eq', '#list');
@@ -2148,6 +2329,7 @@ describe('reservations app', () => {
   it('uses the new reservation form when editing, and edits the whole booking', () => {
     cy.viewport(1280, 900);
     mountApp({ hash: 'list' });
+    openListDay();
 
     // No Edit button remains; the tool names in the Resource cell are the links.
     cy.get('tbody button').contains('Edit').should('not.exist');
@@ -2201,6 +2383,7 @@ describe('reservations app', () => {
 
   it('cancels every record of an aggregated booking', () => {
     mountApp({ hash: 'list' });
+    openListDay();
     cy.contains('tbody tr.reservation-row', 'Table Saw').find('td').first().click();
     cy.intercept('DELETE', '**/api/reservations/R1', { body: { ok: true } }).as('deleteSaw');
     cy.intercept('DELETE', '**/api/reservations/R2', { body: { ok: true } }).as('deletePlaner');
@@ -2219,6 +2402,7 @@ describe('reservations app', () => {
   it('deletes a reservation while editing after confirmation', () => {
     mountApp({ hash: 'list' });
 
+    openListDay(isoKeyForOffset(2));
     cy.contains('tbody tr.reservation-row', 'Grace Hopper').click();
     cy.intercept('DELETE', '**/api/reservations/R3', { body: { ok: true } }).as('delete');
     cy.window().then((win) => cy.stub(win, 'confirm').returns(true));
@@ -2231,6 +2415,7 @@ describe('reservations app', () => {
 
   it('has no per-row Cancel button in the reservations list', () => {
     mountApp({ hash: 'list' });
+    openListDay();
 
     cy.get('tbody tr.reservation-row').should('have.length.at.least', 1);
     // Rows keep time, duration, tools and title; cancelling happens in the edit modal.
@@ -2278,11 +2463,61 @@ describe('reservations app', () => {
     cy.viewport(1280, 720);
   });
 
-  it('stacks each reservation field on its own row on phones', () => {
+  it('hides the day strip on phones and steps days by field and buttons', () => {
     cy.viewport(375, 667);
     mountApp({ hash: 'list' });
 
-    cy.get('tbody tr.reservation-row').should('have.length.at.least', 2);
+    // Fourteen day chips would crowd out the day itself, so they are gone on a
+    // phone and the date field, Prev/Next and Today do the stepping.
+    cy.get('.day-scrubber').should('not.be.visible');
+    cy.get('.day-view-heading').should('contain', 'Today');
+
+    cy.contains('button', /Next/).click();
+    cy.get('input.list-date-input').should('have.value', isoKeyForOffset(1));
+    cy.get('.day-view-heading h3').should('have.text', dayHeading(isoKeyForOffset(1)));
+    cy.contains('tbody tr.reservation-row', 'Table Saw').should('be.visible');
+
+    cy.contains('button', /Prev/).click();
+    cy.get('input.list-date-input').should('have.value', isoKeyForOffset(0));
+    cy.get('.day-view-heading').should('contain', 'Today');
+
+    openListDayByDate(isoKeyForOffset(2));
+    cy.contains('button', 'Today').click();
+    cy.get('input.list-date-input').should('have.value', isoKeyForOffset(0));
+
+    // A desktop-sized window still gets the strip, on the day being viewed.
+    cy.viewport(1280, 900);
+    cy.get('.day-scrubber').should('be.visible');
+    cy.get(`.day-scrubber [data-scrub-day="${isoKeyForOffset(0)}"]`).should(
+      'have.class',
+      'active'
+    );
+
+    cy.viewport(1280, 720);
+  });
+
+  it('stacks each reservation field on its own row on phones', () => {
+    cy.viewport(375, 667);
+    // Two bookings on the viewed day, so the rule between rows shows.
+    const secondBooking = reservationFixture({
+      referenceNumber: 'R8',
+      resourceId: 3,
+      userId: 'user-2',
+      user: { id: 'user-2', email: 'grace@example.org', name: 'Grace Hopper' },
+      userEmail: 'grace@example.org',
+      userName: 'Grace Hopper',
+      title: 'Grace Hopper',
+      startDate: localIso(futureDay(1), 13, 0),
+      endDate: localIso(futureDay(1), 15, 0),
+      resource: { ...resourceSnapshot(3), resourceId: 3 }
+    });
+    mountApp({
+      hash: 'list',
+      reservations: () => [...reservationFixtures(), secondBooking]
+    });
+    openListDayByDate(isoKeyForOffset(1));
+
+    cy.get('tbody tr.reservation-row').should('have.length', 2);
     cy.get('tbody tr.reservation-row')
       .first()
       .then(($row) => {
@@ -2354,11 +2589,10 @@ describe('reservations app', () => {
     cy.viewport(1280, 720);
   });
 
-  it('shows a timeline of existing bookings under each booked day in the list', () => {
+  it('draws the viewed day on a large timeline above its bookings', () => {
     cy.viewport(1280, 900);
     const todayKey = easternKey(new Date());
     const tomorrowKey = shiftKey(todayKey, 1);
-    const laterKey = shiftKey(todayKey, 2);
     mountApp({
       hash: 'list',
       reservations: () => [
@@ -2372,17 +2606,31 @@ describe('reservations app', () => {
       ]
     });
 
-    // Every booked day gets one row per tool, drawn against opening hours.
-    cy.get(`tr.gantt-row[data-gantt-day="${tomorrowKey}"] .gantt-tick`).then(($ticks) => {
+    // The day's timeline sits above that day's rows, with a current-time
+    // anchor while the shop is open.
+    cy.get('[data-gantt="day"]').then(($chart) => {
+      cy.contains('tr.reservation-row', 'Table Saw').then(($row) => {
+        expect($chart[0].getBoundingClientRect().bottom).to.be.at.most(
+          $row[0].getBoundingClientRect().top + 1
+        );
+      });
+    });
+    cy.get('[data-gantt="day"] [data-gantt-anchor="now"]').should(
+      withinOpeningHours() ? 'be.visible' : 'not.exist'
+    );
+
+    // Tomorrow has no current-time anchor, one row per booked tool drawn
+    // against opening hours, and roomier bars than the modal's compact chart.
+    openListDay(tomorrowKey);
+    cy.get('[data-gantt="day"] [data-gantt-anchor]').should('not.exist');
+    cy.get('[data-gantt="day"] .gantt-tick').then(($ticks) => {
       const labels = [...$ticks].map((tick) => tick.textContent.trim());
       // Opening and closing time are both labelled, nothing sits outside them.
       expect(labels[0]).to.match(/^10\s?AM$/);
       expect(labels[labels.length - 1]).to.match(/^10\s?PM$/);
       expect(labels).to.deep.equal(['10 AM', '12 PM', '2 PM', '4 PM', '6 PM', '8 PM', '10 PM']);
     });
-    cy.get(`tr.gantt-row[data-gantt-day="${tomorrowKey}"] .gantt`).then(($gantt) => {
-      const chart = $gantt[0].getBoundingClientRect();
-      expect(chart.height).to.be.at.most(120);
+    cy.get('[data-gantt="day"] .gantt').then(($gantt) => {
       expect($gantt[0].querySelectorAll('[data-gantt-row]').length).to.equal(2);
       // Each bar is drawn on its own tool's row, not stacked over the others.
       expectGanttRowsAligned($gantt);
@@ -2390,42 +2638,112 @@ describe('reservations app', () => {
         Math.round(bar.getBoundingClientRect().top)
       );
       expect(new Set(tops).size).to.equal(2);
+      // The whole day view is given over to this chart, so it is drawn tall.
+      const row = $gantt[0].querySelector('.gantt-row').getBoundingClientRect();
+      const bar = $gantt[0].querySelector('.gantt-bar').getBoundingClientRect();
+      expect(row.height).to.be.at.least(30);
+      expect(bar.height).to.be.at.least(18);
+      expect(parseFloat(getComputedStyle($gantt[0]).fontSize)).to.be.at.least(12);
     });
-    cy.get(`tr.gantt-row[data-gantt-day="${tomorrowKey}"] [data-gantt-row="1"] .gantt-track`).then(
-      ($track) => {
-        const track = $track[0].getBoundingClientRect();
-        cy.get(
-          `tr.gantt-row[data-gantt-day="${tomorrowKey}"] [data-gantt-row="1"] .gantt-bar`
-        ).then(($bar) => {
-          const bar = $bar[0].getBoundingClientRect();
-          // 10:00-12:00 against the 10:00-22:00 window: starts at the left edge.
-          expect(((bar.left - track.left) / track.width) * 100).to.be.closeTo(0, 1);
-          expect((bar.width / track.width) * 100).to.be.closeTo((2 / 12) * 100, 1.5);
-        });
-      }
-    );
-    cy.get(`tr.gantt-row[data-gantt-day="${laterKey}"] [data-gantt-row="3"] .gantt-bar`)
+    cy.get('[data-gantt="day"] [data-gantt-row="1"] .gantt-track').then(($track) => {
+      const track = $track[0].getBoundingClientRect();
+      cy.get('[data-gantt="day"] [data-gantt-row="1"] .gantt-bar').then(($bar) => {
+        const bar = $bar[0].getBoundingClientRect();
+        // 10:00-12:00 against the 10:00-22:00 window: starts at the left edge.
+        expect(((bar.left - track.left) / track.width) * 100).to.be.closeTo(0, 1);
+        expect((bar.width / track.width) * 100).to.be.closeTo((2 / 12) * 100, 1.5);
+      });
+    });
+    // The next day's booking is drawn on that tool's own row, named by tool.
+    openListDay(isoKeyForOffset(2));
+    cy.get('[data-gantt="day"] [data-gantt-row="3"] .gantt-bar')
       .should('have.length', 1)
       .and('have.attr', 'aria-label')
       .and('contain', 'Band Saw');
 
-    // Only today's timeline carries a current-time anchor, and only while the
-    // shop is open (the window stops at closing time).
-    cy.get(`tr.gantt-row[data-gantt-day="${todayKey}"] [data-gantt-anchor="now"]`).should(
-      withinOpeningHours() ? 'be.visible' : 'not.exist'
-    );
-    cy.get(`tr.gantt-row[data-gantt-day="${tomorrowKey}"] [data-gantt-anchor]`).should('not.exist');
+    cy.viewport(1280, 720);
+  });
+
+  it('paints one area colour on the calendar, the list rows and the timeline', () => {
+    cy.viewport(1280, 900);
+    const colours = (value) => value.match(/\d+/g).slice(0, 3).map(Number);
+    let woodshopColour = null;
+
+    mountApp({ hash: 'calendar' });
+    cy.contains('button.cal-event', 'Ada Lovelace')
+      .invoke('css', 'background-color')
+      .then((color) => {
+        woodshopColour = colours(color);
+        // The legend names the colour, and Woodshop's own tools share it.
+        cy.contains('.calendar-legend .area-legend-item', 'Woodshop')
+          .find('.area-legend-swatch')
+          .invoke('css', 'background-color')
+          .then((swatch) => expect(colours(swatch)).to.deep.equal(woodshopColour));
+      });
+
+    cy.contains('button.nav-link', 'Reservations').click();
+    openListDay();
+    // The timeline bars carry the calendar's colour down to the list.
+    cy.get('[data-gantt="day"] .gantt-bar')
+      .then(($bars) => {
+        [...$bars].forEach((bar) => {
+          expect(colours(getComputedStyle(bar).backgroundColor)).to.deep.equal(woodshopColour);
+        });
+      });
+    // And each row wears it as an edge stripe, with the legend alongside.
+    cy.contains('tr.reservation-row', 'Table Saw').then(($row) => {
+      expect(colours($row[0].style.getPropertyValue('--row-area'))).to.deep.equal(woodshopColour);
+    });
+    cy.contains('.day-view-legend .area-legend-item', 'Woodshop').should('be.visible');
 
     cy.viewport(1280, 720);
   });
 
+  it('gives each area its own colour, muted for other members\' bookings', () => {
+    const day = futureDay(1);
+    const metalBooking = reservationFixture({
+      referenceNumber: 'METAL1',
+      resourceId: 4,
+      userId: 'user-2',
+      user: { id: 'user-2', email: 'grace@example.org', name: 'Grace Hopper' },
+      userEmail: 'grace@example.org',
+      userName: 'Grace Hopper',
+      title: 'Metal Worker',
+      startDate: localIso(day, 14, 0),
+      endDate: localIso(day, 16, 0),
+      resource: { ...resourceSnapshot(4), resourceId: 4 }
+    });
+    mountApp({
+      hash: 'calendar',
+      reservations: () => [...reservationFixtures(), metalBooking]
+    });
+
+    // Two areas, two colours, two legend entries.
+    cy.contains('button.cal-event', 'Ada Lovelace')
+      .invoke('css', 'background-color')
+      .then((woodshop) => {
+        cy.contains('button.cal-event', 'Metal Worker')
+          .should('have.class', 'not-mine')
+          .invoke('css', 'background-color')
+          .then((metal) => {
+            expect(chromaOf(metal)).to.be.greaterThan(10);
+            expect(metal).to.not.equal(woodshop);
+          });
+      });
+    cy.get('.calendar-legend .area-legend-item').should('have.length', 2);
+    cy.get('.calendar-legend').should('contain', 'Woodshop').and('contain', 'Metal');
+
+    // The day view explains the same colours for its own bookings.
+    cy.contains('button.nav-link', 'Reservations').click();
+    openListDay();
+    cy.get('.day-view-legend .area-legend-item').should('contain', 'Woodshop');
+  });
+
   it('clips day timeline bars to opening hours and drops bookings outside them', () => {
     cy.viewport(1280, 900);
-    const todayKey = easternKey(new Date());
     mountApp({
       hash: 'list',
       reservations: () => [
-        ...reservationFixtures(),
         reservationFixture({
           referenceNumber: 'LATE',
           resourceId: 1,
@@ -2441,7 +2759,8 @@ describe('reservations app', () => {
       ]
     });
 
-    const todayChart = `tr.gantt-row[data-gantt-day="${todayKey}"]`;
+    // Today is the day on screen by default.
+    const todayChart = '[data-gantt="day"]';
     // 21:00-23:30 runs past closing: only 21:00-22:00 is drawn, at the edge.
     cy.get(`${todayChart} [data-gantt-row="1"] .gantt-track`).then(($track) => {
       const track = $track[0].getBoundingClientRect();
@@ -2463,8 +2782,6 @@ describe('reservations app', () => {
 
   it('highlights the matching reservation row when hovering an item on the timeline', () => {
     cy.viewport(1280, 900);
-    const todayKey = easternKey(new Date());
-    const tomorrowKey = shiftKey(todayKey, 1);
     mountApp({
       hash: 'list',
       reservations: () => [
@@ -2478,31 +2795,29 @@ describe('reservations app', () => {
       ]
     });
 
-    const tomorrowChart = `tr.gantt-row[data-gantt-day="${tomorrowKey}"]`;
-    cy.get(`${tomorrowChart} [data-gantt-row="1"] .gantt-bar`).trigger('mouseenter');
-    // The hovered bar names its tool, and only the Table Saw booking lights up.
-    cy.get(`${tomorrowChart} .gantt-tooltip.show`)
+    // An anchor spans the day, so the whole day's rows light up with it.
+    if (withinOpeningHours()) {
+      cy.get('[data-gantt="day"] [data-gantt-anchor="now"]').trigger('mouseenter');
+      cy.get('tr.reservation-row.gantt-highlight')
+        .should('have.length.at.least', 1)
+        .and('contain', 'Table Saw');
+      cy.get('[data-gantt="day"] [data-gantt-anchor="now"]').trigger('mouseleave');
+      cy.get('tr.reservation-row.gantt-highlight').should('not.exist');
+    }
+
+    // Tomorrow: the hovered bar names its tool, and only the Table Saw
+    // booking lights up.
+    openListDay();
+    cy.get('[data-gantt="day"] [data-gantt-row="1"] .gantt-bar').trigger('mouseenter');
+    cy.get('[data-gantt="day"] .gantt-tooltip.show')
       .should('be.visible')
       .and('contain', 'Table Saw');
-    cy.get(`${tomorrowChart} .gantt-row.highlight`).should('have.attr', 'data-gantt-row', '1');
+    cy.get('[data-gantt="day"] .gantt-row.highlight').should('have.attr', 'data-gantt-row', '1');
     cy.get('tr.reservation-row.gantt-highlight')
       .should('have.length', 1)
       .and('contain', 'Table Saw');
-    cy.get(`${tomorrowChart} [data-gantt-row="1"] .gantt-bar`).trigger('mouseleave');
+    cy.get('[data-gantt="day"] [data-gantt-row="1"] .gantt-bar').trigger('mouseleave');
     cy.get('tr.reservation-row.gantt-highlight').should('not.exist');
-
-    // An anchor spans the day, so the whole day's rows light up with it.
-    if (withinOpeningHours()) {
-      cy.get(`tr.gantt-row[data-gantt-day="${todayKey}"] [data-gantt-anchor="now"]`).trigger(
-        'mouseenter'
-      );
-      cy.get('tr.reservation-row.gantt-highlight').should('have.length.at.least', 1);
-      cy.get('tr.reservation-row.gantt-highlight').should('contain', 'Table Saw');
-      cy.get(`tr.gantt-row[data-gantt-day="${todayKey}"] [data-gantt-anchor="now"]`).trigger(
-        'mouseleave'
-      );
-      cy.get('tr.reservation-row.gantt-highlight').should('not.exist');
-    }
 
     cy.viewport(1280, 720);
   });

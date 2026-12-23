@@ -117,3 +117,19 @@ def test_making_several_tools_checks_every_one_against_the_limits(monkeypatch):
     )
 
     assert calls == [((USER, start, end), {"additional": 3})]
+
+
+def test_area_color_uses_the_first_colour_its_tools_carry():
+    # The Airtable sync copies the area's colour onto each of its tools, so any
+    # tool in the area reports the same colour for the whole area.
+    resources = [
+        {"name": "Table Saw", "color": ""},
+        {"name": "Planer", "color": "#68c8e1"},
+        {"name": "Band Saw", "color": "#68c8e1"},
+    ]
+    assert services.area_color(resources) == "#68c8e1"
+
+
+def test_area_color_is_blank_when_no_tool_has_one():
+    assert services.area_color([{"name": "Table Saw", "color": None}]) == ""
+    assert services.area_color([]) == ""
