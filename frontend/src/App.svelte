@@ -2192,7 +2192,15 @@
 {:else}
   <div class="container py-4">
     <header class="header-bar d-flex justify-content-between align-items-start gap-2 mb-3">
-      <h1 class="h2 text-primary mb-0 header-title">{config?.appName || 'Reservations'}</h1>
+      <h1 class="h2 mb-0 header-title">
+        <img
+          class="header-logo"
+          src="https://protohaven.org/wp-content/uploads/2026/05/Protohaven-Logo-Horizontal-Color-Slogan-300x109-1.webp"
+          alt={config?.appName || 'Protohaven Reservations'}
+          width="300"
+          height="109"
+        />
+      </h1>
       <div class="header-user text-end position-relative ms-auto">
         <p class="text-muted mb-0 signed-in-email">
           <span>Signed in as {me.email}</span>
@@ -3381,6 +3389,15 @@
     border-radius: 0.375rem;
     padding: 0.65rem 0.9rem 0.75rem;
     background: #fff;
+  }
+  .header-logo {
+    display: block;
+    height: 2.75rem;
+    width: auto;
+    max-width: 100%;
+  }
+  @media (max-width: 576px) {
+    .header-logo { height: 2rem; }
   }
   .calendar-legend,
   .day-view-legend { color: #495057; }
