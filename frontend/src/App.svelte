@@ -3442,6 +3442,9 @@
      squishing seven columns), enlarge tap targets and stop iOS zooming in on
      focused inputs. */
   @media (max-width: 575.98px) {
+    /* The strip of fourteen day chips takes the room the day itself needs, so
+       on a phone the date field, Prev/Next and Today do the stepping. */
+    .day-scrubber { display: none; }
     .calendar-scroll .calendar-grid { min-width: 34rem; }
     .calendar-scroll .day-cell { min-height: 76px; }
     .day-head .day-name { padding: 0.4rem 0.2rem; font-size: 0.75rem; }

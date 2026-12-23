@@ -177,6 +177,13 @@ function openListDay(dayKey = isoKeyForOffset(1)) {
   cy.get(`.day-scrubber [data-scrub-day="${dayKey}"]`).should('have.class', 'active');
 }
 
+// Phones hide the day strip, so the date field does the stepping there.
+function openListDayByDate(dayKey) {
+  cy.get('input.list-date-input').invoke('val', dayKey).trigger('change');
+  cy.get('input.list-date-input').should('have.value', dayKey);
+  cy.get('.day-view-heading h3').should('have.text', dayHeading(dayKey));
+}
+
 function resourcesFixture() {
   return [
     {
@@ -2456,6 +2463,39 @@ describe('reservations app', () => {
     cy.viewport(1280, 720);
   });
 
+  it('hides the day strip on phones and steps days by field and buttons', () => {
+    cy.viewport(375, 667);
+    mountApp({ hash: 'list' });
+
+    // Fourteen day chips would crowd out the day itself, so they are gone on a
+    // phone and the date field, Prev/Next and Today do the stepping.
+    cy.get('.day-scrubber').should('not.be.visible');
+    cy.get('.day-view-heading').should('contain', 'Today');
+
+    cy.contains('button', /Next/).click();
+    cy.get('input.list-date-input').should('have.value', isoKeyForOffset(1));
+    cy.get('.day-view-heading h3').should('have.text', dayHeading(isoKeyForOffset(1)));
+    cy.contains('tbody tr.reservation-row', 'Table Saw').should('be.visible');
+
+    cy.contains('button', /Prev/).click();
+    cy.get('input.list-date-input').should('have.value', isoKeyForOffset(0));
+    cy.get('.day-view-heading').should('contain', 'Today');
+
+    openListDayByDate(isoKeyForOffset(2));
+    cy.contains('button', 'Today').click();
+    cy.get('input.list-date-input').should('have.value', isoKeyForOffset(0));
+
+    // A desktop-sized window still gets the strip, on the day being viewed.
+    cy.viewport(1280, 900);
+    cy.get('.day-scrubber').should('be.visible');
+    cy.get(`.day-scrubber [data-scrub-day="${isoKeyForOffset(0)}"]`).should(
+      'have.class',
+      'active'
+    );
+
+    cy.viewport(1280, 720);
+  });
+
   it('stacks each reservation field on its own row on phones', () => {
     cy.viewport(375, 667);
     // Two bookings on the viewed day, so the rule between rows shows.
@@ -2475,7 +2515,7 @@ describe('reservations app', () => {
       hash: 'list',
       reservations: () => [...reservationFixtures(), secondBooking]
     });
-    openListDay();
+    openListDayByDate(isoKeyForOffset(1));
 
     cy.get('tbody tr.reservation-row').should('have.length', 2);
     cy.get('tbody tr.reservation-row')

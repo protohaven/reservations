@@ -29,7 +29,9 @@ The Reservations list shows one day at a time: a horizontal day scrubber spans
 either side of the viewed day (click a day, or drag across the strip to scrub
 left to right), with a larger version of the timeline above that day's
 bookings and a current-time anchor on today. Hovering a bar, a row label or an
-anchor highlights the matching reservation rows below.
+anchor highlights the matching reservation rows below. On a phone the strip is
+hidden so the day keeps the width: the date field, `‹ Prev` / `Next ›` and
+`Today` step through the days instead.
 
 Colour indications are per area rather than per tool. Areas carry their colour
 from Airtable (`GET /api/areas` reports it per area; areas without one fall
