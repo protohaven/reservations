@@ -1810,6 +1810,19 @@
     }
   }
 
+  // Clicking an area in a colour legend applies it as the top-level area
+  // filter, and clicking the active area again clears the filter.
+  function selectAreaFromLegend(area) {
+    const name = String(area || '').trim();
+    if (!name) return;
+    if (areaFilter.length === 1 && areaFilter[0] === name) {
+      areaFilter = [];
+    } else {
+      areaFilter = [name];
+      toolFilterIds = [];
+    }
+  }
+
   // Clicking an area section header in the Tools tab applies that area as the
   // top-level filter and opens the Reservations list. The "No area" bucket
   // filters on the empty area so tools without one still match.
@@ -2349,7 +2362,12 @@
         </div>
         {#if calendarLegend.length}
           <div class="calendar-legend mt-2">
-            <AreaLegend items={calendarLegend} label="Area colours this month" />
+            <AreaLegend
+              items={calendarLegend}
+              label="Area colours this month"
+              selected={areaFilter}
+              onSelect={selectAreaFromLegend}
+            />
           </div>
         {/if}
       </section>
@@ -2395,7 +2413,12 @@
         </div>
         {#if dayLegend.length}
           <div class="day-view-legend mb-2">
-            <AreaLegend items={dayLegend} label="Area colours for this day" />
+            <AreaLegend
+              items={dayLegend}
+              label="Area colours for this day"
+              selected={areaFilter}
+              onSelect={selectAreaFromLegend}
+            />
           </div>
         {/if}
         {#if dayChart}

@@ -1849,6 +1849,39 @@ describe('reservations app', () => {
     cy.contains('tr.reservation-row', 'Table Saw').should('be.visible');
   });
 
+  it('applies the area filter from the calendar legend', () => {
+    const metalBooking = reservationFixture({
+      referenceNumber: 'METAL1',
+      resourceId: 4,
+      userId: 'user-2',
+      user: { id: 'user-2', email: 'grace@example.org', name: 'Grace Hopper' },
+      title: 'Metal Worker',
+      startDate: localIso(futureDay(1), 14, 0),
+      endDate: localIso(futureDay(1), 16, 0),
+      resource: { ...resourceSnapshot(4), resourceId: 4 }
+    });
+    mountApp({
+      hash: 'calendar',
+      reservations: () => [...reservationFixtures(), metalBooking]
+    });
+
+    // The legend entry is a button; clicking it applies the top-level filter.
+    cy.contains('.calendar-legend button.area-legend-button', 'Metal').click();
+    cy.get('.area-chip').should('have.length', 1).and('contain', 'Metal');
+    cy.contains('.calendar-legend button.area-legend-button', 'Metal').should(
+      'have.attr',
+      'aria-pressed',
+      'true'
+    );
+    cy.contains('button.cal-event', 'Metal Worker').should('be.visible');
+    cy.contains('button.cal-event', 'Ada Lovelace').should('not.exist');
+
+    // Clicking the active area again clears the filter.
+    cy.contains('.calendar-legend button.area-legend-button', 'Metal').click();
+    cy.get('.area-chip').should('have.length', 0);
+    cy.contains('button.cal-event', 'Ada Lovelace').should('be.visible');
+  });
+
   it('persists top-level filters in the URL across reloads', () => {
     mountApp({ hash: 'list' });
 
