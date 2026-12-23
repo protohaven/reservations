@@ -1132,20 +1132,28 @@
     if (toolFilterIds.length && !toolFilterIds.includes(reservationToolId(r))) return false;
     return true;
   });
+  // The legends list every area with a booking in view even while an area
+  // filter is on, so the other entries stay clickable (and the active one can
+  // be clicked again to clear the filter).
+  $: legendSourceReservations = reservations.filter(
+    (r) => !toolFilterIds.length || toolFilterIds.includes(reservationToolId(r))
+  );
   // Clustering every reservation into the month grid is the expensive part of
   // painting the calendar, so keep the computed cells per month until the list
   // they were built from changes.
-  let calendarCellsCache = { source: null, months: new Map() };
+  const calendarCellsCache = new WeakMap();
 
   function cachedCalendarCells(year, month, list) {
-    if (calendarCellsCache.source !== list) {
-      calendarCellsCache = { source: list, months: new Map() };
+    let months = calendarCellsCache.get(list);
+    if (!months) {
+      months = new Map();
+      calendarCellsCache.set(list, months);
     }
     const key = `${year}-${month}`;
-    let cells = calendarCellsCache.months.get(key);
+    let cells = months.get(key);
     if (!cells) {
       cells = buildCalendar(year, month, list);
-      calendarCellsCache.months.set(key, cells);
+      months.set(key, cells);
     }
     return cells;
   }
@@ -1197,14 +1205,17 @@
       return { ...cluster, color: fill.background, textColor: fill.color };
     })
   }));
+  $: legendCalendarCells = cachedCalendarCells(viewYear, viewMonth, legendSourceReservations);
   $: calendarLegend = legendForClusters(
-    calendarCells.filter((cell) => cell.inMonth).flatMap((cell) => cell.clusters),
+    legendCalendarCells.filter((cell) => cell.inMonth).flatMap((cell) => cell.clusters),
     areaColorMap
   );
   $: dayClusterFills = new Map(
     dayClusters.map((cluster) => [cluster.key, clusterFill(cluster, areaColorMap)])
   );
-  $: dayLegend = legendForClusters(dayClusters, areaColorMap);
+  $: legendDayClusters =
+    groupClustersByDay(clusterReservations(legendSourceReservations)).get(listAnchor) || [];
+  $: dayLegend = legendForClusters(legendDayClusters, areaColorMap);
 
   // --- Reservation timelines --------------------------------------------
   $: timelineWindow = timelineHours(config);
@@ -1810,6 +1821,19 @@
     }
   }
 
+  // Clicking an area in a colour legend applies it as the top-level area
+  // filter, and clicking the active area again clears the filter.
+  function selectAreaFromLegend(area) {
+    const name = String(area || '').trim();
+    if (!name) return;
+    if (areaFilter.length === 1 && areaFilter[0] === name) {
+      areaFilter = [];
+    } else {
+      areaFilter = [name];
+      toolFilterIds = [];
+    }
+  }
+
   // Clicking an area section header in the Tools tab applies that area as the
   // top-level filter and opens the Reservations list. The "No area" bucket
   // filters on the empty area so tools without one still match.
@@ -2168,7 +2192,15 @@
 {:else}
   <div class="container py-4">
     <header class="header-bar d-flex justify-content-between align-items-start gap-2 mb-3">
-      <h1 class="h2 text-primary mb-0 header-title">{config?.appName || 'Reservations'}</h1>
+      <h1 class="h2 mb-0 header-title">
+        <img
+          class="header-logo"
+          src="https://protohaven.org/wp-content/uploads/2026/05/Protohaven-Logo-Horizontal-Color-Slogan-300x109-1.webp"
+          alt={config?.appName || 'Protohaven Reservations'}
+          width="300"
+          height="109"
+        />
+      </h1>
       <div class="header-user text-end position-relative ms-auto">
         <p class="text-muted mb-0 signed-in-email">
           <span>Signed in as {me.email}</span>
@@ -2191,7 +2223,14 @@
             {/if}
           </p>
         {/if}
-        <p class="mb-0">
+        <p class="mb-0 header-links">
+          <a
+            class="btn btn-link btn-sm p-0 align-baseline old-scheduler-link"
+            href="https://reserve.protohaven.org"
+            target="_blank"
+            rel="noopener noreferrer"
+          >Old scheduler ↗</a>
+          <span class="meta-sep">•</span>
           <button type="button" class="btn btn-link btn-sm p-0 align-baseline sign-out-link" on:click={logout}>Sign out</button>
         </p>
         {#if limitsOpen && limitSummary}
@@ -2349,7 +2388,12 @@
         </div>
         {#if calendarLegend.length}
           <div class="calendar-legend mt-2">
-            <AreaLegend items={calendarLegend} label="Area colours this month" />
+            <AreaLegend
+              items={calendarLegend}
+              label="Area colours this month"
+              selected={areaFilter}
+              onSelect={selectAreaFromLegend}
+            />
           </div>
         {/if}
       </section>
@@ -2395,7 +2439,12 @@
         </div>
         {#if dayLegend.length}
           <div class="day-view-legend mb-2">
-            <AreaLegend items={dayLegend} label="Area colours for this day" />
+            <AreaLegend
+              items={dayLegend}
+              label="Area colours for this day"
+              selected={areaFilter}
+              onSelect={selectAreaFromLegend}
+            />
           </div>
         {/if}
         {#if dayChart}
@@ -3347,6 +3396,15 @@
     border-radius: 0.375rem;
     padding: 0.65rem 0.9rem 0.75rem;
     background: #fff;
+  }
+  .header-logo {
+    display: block;
+    height: 2.75rem;
+    width: auto;
+    max-width: 100%;
+  }
+  @media (max-width: 576px) {
+    .header-logo { height: 2rem; }
   }
   .calendar-legend,
   .day-view-legend { color: #495057; }

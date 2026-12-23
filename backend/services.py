@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, time, timedelta, timezone
 from typing import Any, Collection
 
+from .booked_sync import mirror_reservations_to_booked
 from .config import get_config
 from .db import (
     TZ,
@@ -281,13 +282,14 @@ def make_reservations(
     title: str,
     description: str | None,
     bypass_limits: bool | None = None,
+    reference_number: str | None = None,
 ) -> list[dict[str, Any]]:
     if bypass_limits is None:
         bypass_limits = can_bypass_limits(user)
     if not bypass_limits:
         _enforce_user_limits(user, start, end, additional=len(resources))
     out = []
-    for resource in resources:
+    for index, resource in enumerate(resources):
         out.append(
             create_reservation(
                 user,
@@ -296,6 +298,9 @@ def make_reservations(
                 end,
                 title=title,
                 description=description,
+                # A mirrored booking keeps the reference number the other side
+                # already uses, so the two stay linked.
+                reference_number=reference_number if index == 0 else None,
             )
         )
     return out
@@ -363,6 +368,11 @@ def update_reservation(
     )
     if not updated:
         raise ValueError("Reservation not found")
+    # Mirror the edit onto Booked: every surviving record is re-pushed and any
+    # tool dropped from the booking has its remote copy removed.
+    updated_refs = {str(row["referenceNumber"]) for row in updated}
+    removed = [row for row in group if str(row["referenceNumber"]) not in updated_refs]
+    mirror_reservations_to_booked(upserts=updated, deletes=removed)
     return updated
 
 

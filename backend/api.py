@@ -5,6 +5,7 @@ from __future__ import annotations
 from flask import Blueprint, jsonify, request
 
 from .auth import current_user, login_required
+from .booked_sync import mirror_reservations_to_booked
 from .db import delete_reservation, get_reservation_by_ref, list_reservations, parse_dt
 from .notifications import notify_cancellation
 from .resource_cache import cache as resource_cache
@@ -153,6 +154,8 @@ def create_reservation():
         return jsonify({"error": str(exc)}), 409
     except (ValueError, RuntimeError) as exc:
         return jsonify({"error": str(exc)}), 400
+    # Mirror the booking onto Booked (queued for retry if Booked is down).
+    mirror_reservations_to_booked(upserts=created)
     return jsonify({"reservations": created})
 
 
@@ -190,5 +193,6 @@ def cancel_reservation(reference_number: str):
         return jsonify({"error": "You can only cancel your own reservations"}), 403
     deleted = delete_reservation(reference_number)
     if deleted:
+        mirror_reservations_to_booked(deletes=[deleted])
         notify_cancellation(deleted, actor=user)
     return jsonify({"ok": True})

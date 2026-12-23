@@ -48,8 +48,13 @@ booked:
     tool_code: ${BOOKED_ATTR_TOOL_CODE:-3}
     clearance_code: ${BOOKED_ATTR_CLEARANCE_CODE:-4}
   sync:
-    # Poll a legacy Booked Scheduler API and mirror reservations locally.
+    # Mirror reservations between this service and a Booked Scheduler API:
+    # poll Booked into the local store, and push local bookings/cancellations
+    # out to Booked.
     enabled: ${BOOKED_SYNC_ENABLED:-false}
+    # Set false for pull-only mirroring (reservations imported from Booked
+    # appear here, but bookings made here are not sent back).
+    push_enabled: ${BOOKED_SYNC_PUSH_ENABLED:-true}
     base_url: ${BOOKED_SYNC_BASE_URL:-}
     interval_seconds: ${BOOKED_SYNC_INTERVAL_SECONDS:-1800}
     jitter_seconds: ${BOOKED_SYNC_JITTER_SECONDS:-120}
@@ -62,7 +67,7 @@ reservations:
     end: ${BUSINESS_HOURS_END:-22}
   limits:
     default:
-      max_active: ${RESERVATION_MAX_ACTIVE:-4}
+      max_active: ${RESERVATION_MAX_ACTIVE:-10}
       max_per_week: ${RESERVATION_MAX_PER_WEEK:-10}
       max_duration_hours: ${RESERVATION_MAX_DURATION_HOURS:-4}
       lead_time_days: ${RESERVATION_LEAD_TIME_DAYS:-14}
