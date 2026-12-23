@@ -392,3 +392,16 @@ def cancel_reservation(reference_number: str, actor: dict[str, Any]) -> dict[str
 
 def grouped_resources() -> dict[str, list[dict[str, Any]]]:
     return resource_cache.grouped_by_area()
+
+
+def area_color(resources: list[dict[str, Any]]) -> str:
+    """Colour assigned to an area, from the area's Airtable record.
+
+    The sync copies the area colour onto every tool in that area, so the first
+    tool that carries one speaks for the whole area.
+    """
+    for resource in resources:
+        color = str(resource.get("color") or "").strip()
+        if color:
+            return color
+    return ""

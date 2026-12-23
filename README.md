@@ -25,9 +25,19 @@ the reservation being created or edited. Hovering a bar names its tool (and
 owner and times). Bars that overlap the new reservation are called out and
 block submission until the time or tool selection changes.
 
-The Reservations list reuses the same timeline below each day's section header,
-with a current-time anchor on today's entry. Hovering a bar, a row label or an
-anchor highlights the matching reservation rows in the list below.
+The Reservations list shows one day at a time: a horizontal day scrubber spans
+either side of the viewed day (click a day, or drag across the strip to scrub
+left to right), with a larger version of the timeline above that day's
+bookings and a current-time anchor on today. Hovering a bar, a row label or an
+anchor highlights the matching reservation rows below.
+
+Colour indications are per area rather than per tool. Areas carry their colour
+from Airtable (`GET /api/areas` reports it per area; areas without one fall
+back to a stable palette colour picked from the area name), and the same area
+colour fills the calendar blocks, the list rows' edge stripe and the timeline
+bars, with a legend beside the calendar and the day's timeline. Other members'
+bookings keep their area's hue but are slightly desaturated and lifted so the
+signed-in member's own bookings stand out without hiding anyone else's.
 
 Every signed-in member sees everyone's reservations on the calendar, in the
 list and on the timelines, but only admins (and the owner) see who a booking

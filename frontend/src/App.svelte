@@ -1,6 +1,7 @@
 <script>
   import { onMount, tick } from 'svelte';
   import { api } from '$lib/api.js';
+  import AreaLegend from './components/AreaLegend.svelte';
   import ReservationStats from './components/ReservationStats.svelte';
   import ReservationGantt from './components/ReservationGantt.svelte';
 
@@ -170,12 +171,23 @@
   // Wall clock used for "today" and the current-time anchor on the timeline.
   let nowMs = Date.now();
 
-  // The reservations list is an agenda that starts at `listAnchor` (today by
-  // default) and runs forward, so past reservations are hidden unless the
-  // user explicitly navigates to them.
+  // The reservations list shows a single day at a time, `listAnchor` (today by
+  // default). The day scrubber slides across the neighbouring days, so past
+  // reservations stay out of sight until the user steps back to them.
   let listAnchor = isoDate(new Date());
   let listFocusRef = '';
+  // Days fetched after the anchor, and the slack fetched before it so stepping
+  // back a day or two does not need another round trip.
   const LIST_WINDOW_DAYS = 30;
+  const LIST_LOOKBACK_DAYS = 7;
+  // Days shown in the scrubber strip, and how many of them lead the anchor.
+  const SCRUB_DAYS = 14;
+  const SCRUB_LEAD_DAYS = 3;
+  let scrubStart = shiftIsoDate(isoDate(new Date()), -SCRUB_LEAD_DAYS);
+  // Wall-clock window whose reservations are currently loaded for the list.
+  let listRange = { start: '', end: '' };
+  // True while the pointer is dragging across the day scrubber.
+  let scrubbing = false;
   // Keep the URL in sync whenever the top-level filters change.
   $: persistFiltersToUrl(areaFilter, toolFilterIds);
 
@@ -341,8 +353,9 @@
   }
 
   // One bar of the timeline. `conflict` marks a bar that overlaps the
-  // reservation being created or edited.
-  function ganttBar(reservation, rowId, { conflict = false } = {}) {
+  // reservation being created or edited. Bars carry the same area colour (and
+  // the same muting for other members' bookings) as the calendar blocks.
+  function ganttBar(reservation, rowId, { conflict = false, colorMap = null } = {}) {
     const span = reservationMs(reservation);
     if (!span) return null;
     const toolName =
@@ -352,6 +365,11 @@
       reservation.startDate,
       reservation.endDate
     )}`;
+    const mine = reservationBelongsToMe(reservation);
+    const fill = areaFill(reservationArea(reservation), colorMap || areaColorMap, {
+      mine,
+      fallback: reservation.resource?.color
+    });
     return {
       id: `${reservation.referenceNumber ?? rowId}@${span.start}`,
       rowId,
@@ -360,8 +378,8 @@
       title: toolName,
       detail: owner ? `${when} · ${owner}` : when,
       conflict,
-      mine: reservationBelongsToMe(reservation),
-      color: calendarBackground(reservation.resource?.color)
+      mine,
+      color: fill.background
     };
   }
 
@@ -378,7 +396,7 @@
 
   // Reservations that belong on the modal's timeline: the selected tools,
   // minus the records of the booking being edited (they are the selection).
-  function modalGanttBarsFor(list, toolIds, excludedRefs, range) {
+  function modalGanttBarsFor(list, toolIds, excludedRefs, range, colorMap) {
     const tools = new Set(toolIds || []);
     const excluded = new Set(excludedRefs || []);
     const bars = [];
@@ -386,7 +404,10 @@
       if (excluded.has(reservation.referenceNumber)) continue;
       const rowId = reservationToolId(reservation);
       if (!tools.has(rowId)) continue;
-      const bar = ganttBar(reservation, rowId, { conflict: overlapsRange(reservation, range) });
+      const bar = ganttBar(reservation, rowId, {
+        conflict: overlapsRange(reservation, range),
+        colorMap
+      });
       if (bar) bars.push(bar);
     }
     return bars;
@@ -416,9 +437,9 @@
     return { start, end };
   }
 
-  // Timeline for one day of the Reservations list: one row per tool booked
-  // during opening hours that day, every bar clamped to the window.
-  function dayGanttChart(dayKey, list, today, now, hours) {
+  // Timeline for the Reservations list's day: one row per tool booked during
+  // opening hours that day, every bar clamped to the window.
+  function dayGanttChart(dayKey, list, today, now, hours, colorMap) {
     const bounds = dayWindowMs(dayKey, hours);
     const rows = new Map();
     const bars = [];
@@ -431,7 +452,7 @@
           label: displayResourceName(reservation.resource) || toolNameById(rowId)
         });
       }
-      const bar = ganttBar(reservation, rowId);
+      const bar = ganttBar(reservation, rowId, { colorMap });
       if (bar) bars.push(bar);
     }
     bars.sort((a, b) => a.start - b.start);
@@ -461,9 +482,28 @@
     return Number(resource?.statusId) === 1 ? 'dot-green' : 'dot-red';
   }
 
-  const DEFAULT_CALENDAR_COLOR = '#68c8e1';
-  // White text on a calendar block needs a background no lighter than this.
-  const MAX_CALENDAR_LUMINANCE = 0.18;
+  // Colour indications are per area (not per tool), so one area reads the same
+  // on the calendar, in the list and on the timelines. Areas normally bring a
+  // colour from Airtable; the palette covers areas that have none yet.
+  const AREA_PALETTE = [
+    '#3b7dd8',
+    '#7a5ae0',
+    '#a94fd0',
+    '#d1478c',
+    '#d64a3b',
+    '#d97b1f',
+    '#b5891a',
+    '#7d9c2a',
+    '#3f9e57',
+    '#1f9d8f',
+    '#2b8fbf',
+    '#6f7fd6'
+  ];
+  const DEFAULT_AREA_COLOR = '#2b8fbf';
+  const WHITE_TEXT = '#ffffff';
+  const DARK_TEXT = '#1b1b1b';
+  // Text pairs with a fill only once the two clear this contrast ratio.
+  const MIN_TEXT_CONTRAST = 4.5;
 
   function parseHexColor(value) {
     const match = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(value || '').trim());
@@ -511,15 +551,92 @@
     return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
   }
 
-  function calendarBackground(color) {
-    const channels = resolveColorChannels(color) || parseHexColor(DEFAULT_CALENDAR_COLOR);
-    let [r, g, b] = channels;
-    for (let i = 0; i < 40 && relativeLuminance([r, g, b]) > MAX_CALENDAR_LUMINANCE; i++) {
-      r *= 0.92;
-      g *= 0.92;
-      b *= 0.92;
+  const DARK_TEXT_LUMINANCE = relativeLuminance(parseHexColor(DARK_TEXT));
+
+  // Text colour for a fill, and whether it reads well enough.
+  function textForFill(channels) {
+    const luminance = relativeLuminance(channels);
+    const whiteContrast = 1.05 / (luminance + 0.05);
+    const darkContrast = (luminance + 0.05) / (DARK_TEXT_LUMINANCE + 0.05);
+    return {
+      contrast: Math.max(whiteContrast, darkContrast),
+      white: whiteContrast >= darkContrast,
+      color: whiteContrast >= darkContrast ? WHITE_TEXT : DARK_TEXT
+    };
+  }
+
+  function mixChannels(from, to, amount) {
+    return from.map((channel, index) => Math.round(channel + (to[index] - channel) * amount));
+  }
+
+  function scaleChannels(channels, factor) {
+    return channels.map((channel) => Math.round(channel * factor));
+  }
+
+  // Stable colour for an area that brings none of its own: the name (not the
+  // order areas happen to be listed in) picks the palette entry, so an area
+  // keeps its colour as other areas come and go.
+  function paletteColorFor(area) {
+    const key = String(area || '').trim();
+    if (!key) return DEFAULT_AREA_COLOR;
+    let hash = 0;
+    for (let i = 0; i < key.length; i += 1) {
+      hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
     }
-    return `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`;
+    return AREA_PALETTE[hash % AREA_PALETTE.length];
+  }
+
+  // Area name -> colour, from the areas/resources the API returned.
+  function buildAreaColorMap(areaList, resourceList) {
+    const map = new Map();
+    for (const area of areaList || []) {
+      const name = String(area?.name || '').trim();
+      if (!name) continue;
+      const fromResources = (area.resources || [])
+        .map((resource) => String(resource?.color || '').trim())
+        .find(Boolean);
+      const color = String(area.color || '').trim() || fromResources || '';
+      if (color) map.set(name, color);
+    }
+    for (const resource of resourceList || []) {
+      const name = String(resource?.area || '').trim();
+      const color = String(resource?.color || '').trim();
+      if (name && color && !map.has(name)) map.set(name, color);
+    }
+    return map;
+  }
+
+  function areaColorFor(area, colorMap, fallback = '') {
+    const key = String(area || '').trim();
+    const known = key ? colorMap?.get(key) : '';
+    return known || String(fallback || '').trim() || paletteColorFor(key);
+  }
+
+  // Fill and text colour for one area's blocks. Other members' bookings keep
+  // their area's hue but are slightly desaturated and lifted off the page, so
+  // the signed-in member's own bookings stand out without hiding theirs. The
+  // fill is nudged along its own hue until the text pairing is legible.
+  function areaFill(area, colorMap, { mine = true, fallback = '' } = {}) {
+    const channels =
+      resolveColorChannels(areaColorFor(area, colorMap, fallback)) ||
+      parseHexColor(DEFAULT_AREA_COLOR);
+    let fill = channels;
+    if (!mine) {
+      const grey = 0.299 * channels[0] + 0.587 * channels[1] + 0.114 * channels[2];
+      fill = mixChannels(channels, [grey, grey, grey], 0.55);
+      fill = mixChannels(fill, [255, 255, 255], 0.1);
+    }
+    for (let i = 0; i < 24; i += 1) {
+      const text = textForFill(fill);
+      if (text.contrast >= MIN_TEXT_CONTRAST) break;
+      fill = text.white
+        ? scaleChannels(fill, 0.94)
+        : mixChannels(fill, [255, 255, 255], 0.08);
+    }
+    return {
+      background: `rgb(${fill[0]}, ${fill[1]}, ${fill[2]})`,
+      color: textForFill(fill).color
+    };
   }
 
   function matchesToolFilter(resource, query) {
@@ -823,41 +940,43 @@
       );
   }
 
-  function clusterDateKey(cluster) {
-    return isoDate(new Date(cluster.startDate));
+  // Days a booking touches: a multi-day booking belongs to each of its days,
+  // not just the day it starts.
+  function clusterDayKeys(cluster) {
+    let from = '';
+    let to = '';
+    for (const reservation of cluster?.reservations || []) {
+      const span = reservationMs(reservation);
+      if (!span) continue;
+      const startKey = isoDate(new Date(span.start));
+      // Step back a millisecond so a booking ending at midnight does not spill
+      // onto the following day.
+      const endKey = isoDate(new Date(Math.max(span.start, span.end - 1)));
+      if (!from || startKey < from) from = startKey;
+      if (!to || endKey > to) to = endKey;
+    }
+    if (!from) return [];
+    const keys = [];
+    for (let key = from; key <= to && keys.length < 90; key = shiftIsoDate(key, 1)) {
+      keys.push(key);
+    }
+    return keys;
   }
 
-  function groupClustersByDate(clusters) {
-    const groups = new Map();
-    for (const cluster of clusters) {
-      const key = clusterDateKey(cluster);
-      if (!groups.has(key)) groups.set(key, { key, clusters: [] });
-      groups.get(key).clusters.push(cluster);
+  // Bookings indexed by every day they touch, so the single-day view is one
+  // lookup and the scrubber can mark which days have reservations.
+  function groupClustersByDay(clusters) {
+    const byDay = new Map();
+    for (const cluster of clusters || []) {
+      for (const key of clusterDayKeys(cluster)) {
+        if (!byDay.has(key)) byDay.set(key, []);
+        byDay.get(key).push(cluster);
+      }
     }
-    return [...groups.values()].sort((a, b) => a.key.localeCompare(b.key));
-  }
-
-  // The list is a day-by-day agenda: every day from the anchor through the last
-  // booked day (or today, when it falls inside the agenda window) gets a
-  // section, so gaps between reservations show up as empty days instead of
-  // being skipped over.
-  function withEmptyDays(groups, today, anchor) {
-    if (!anchor) return groups;
-    const byKey = new Map(groups.map((group) => [group.key, group]));
-    const windowEnd = shiftIsoDate(anchor, LIST_WINDOW_DAYS);
-    let end = anchor;
-    for (const group of groups) {
-      if (group.key > end && group.key <= windowEnd) end = group.key;
+    for (const dayClusters of byDay.values()) {
+      dayClusters.sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)));
     }
-    // Always show today's section so the current date stays visible.
-    if (today && today >= anchor && today <= windowEnd && today > end) end = today;
-    const sections = [];
-    for (let offset = 0; offset <= LIST_WINDOW_DAYS; offset++) {
-      const key = offset === 0 ? anchor : shiftIsoDate(anchor, offset);
-      sections.push(byKey.get(key) || { key, clusters: [] });
-      if (key >= end) break;
-    }
-    return sections;
+    return byDay;
   }
 
   function buildCalendar(year, month, reservations) {
@@ -1033,11 +1152,59 @@
 
   $: calendarCells = cachedCalendarCells(viewYear, viewMonth, visibleReservations);
   $: clusteredReservations = clusterReservations(visibleReservations);
-  $: listClusters = clusteredReservations.filter(
-    (cluster) => clusterDateKey(cluster) >= listAnchor
+  $: clustersByDay = groupClustersByDay(clusteredReservations);
+  $: dayClusters = clustersByDay.get(listAnchor) || [];
+
+  // --- Colour indications ------------------------------------------------
+  // Area name -> colour, then the fills painted onto the calendar blocks, the
+  // list rows and the timeline bars. Everything keys off the same area map, so
+  // a booking looks the same wherever it appears.
+  $: areaColorMap = buildAreaColorMap(areas, resources);
+
+  function clusterAreaName(cluster) {
+    const names = (cluster?.reservations || []).map(reservationArea).filter(Boolean);
+    return names[0] || '';
+  }
+
+  function clusterFill(cluster, colorMap) {
+    const first = (cluster?.reservations || [])[0];
+    return areaFill(clusterAreaName(cluster), colorMap, {
+      mine: clusterBelongsToMe(cluster),
+      fallback: first?.resource?.color
+    });
+  }
+
+  function legendForClusters(clusters, colorMap) {
+    const byArea = new Map();
+    for (const cluster of clusters || []) {
+      const area = clusterAreaName(cluster);
+      if (!area || byArea.has(area)) continue;
+      const first = (cluster.reservations || [])[0];
+      byArea.set(
+        area,
+        areaFill(area, colorMap, { fallback: first?.resource?.color }).background
+      );
+    }
+    return [...byArea.entries()]
+      .map(([area, color]) => ({ area, color }))
+      .sort((a, b) => a.area.localeCompare(b.area));
+  }
+
+  $: paintedCalendarCells = calendarCells.map((cell) => ({
+    ...cell,
+    clusters: cell.clusters.map((cluster) => {
+      const fill = clusterFill(cluster, areaColorMap);
+      return { ...cluster, color: fill.background, textColor: fill.color };
+    })
+  }));
+  $: calendarLegend = legendForClusters(
+    calendarCells.filter((cell) => cell.inMonth).flatMap((cell) => cell.clusters),
+    areaColorMap
   );
-  $: listDayGroups = groupClustersByDate(listClusters);
-  $: listDaySections = withEmptyDays(listDayGroups, todayKey, listAnchor);
+  $: dayClusterFills = new Map(
+    dayClusters.map((cluster) => [cluster.key, clusterFill(cluster, areaColorMap)])
+  );
+  $: dayLegend = legendForClusters(dayClusters, areaColorMap);
 
   // --- Reservation timelines --------------------------------------------
   $: timelineWindow = timelineHours(config);
@@ -1060,37 +1227,141 @@
     );
   }
 
-  // Keys of the list rows under the hovered timeline item. Derived up front so
-  // the row's class directive tracks a single value instead of running the
-  // lookup inside the nested day/cluster loops.
+  // Keys of the day's list rows under the hovered timeline item. Derived up
+  // front so the row's class directive tracks a single value instead of running
+  // the lookup inside the cluster loop.
   $: ganttHighlightedRows = (() => {
     const keys = new Set();
     if (!ganttHover.rowId) return keys;
-    for (const group of listDaySections) {
-      for (const cluster of group.clusters) {
-        if (clusterHasGanttRow(group.key, cluster, ganttHover, timelineWindow)) {
-          keys.add(cluster.key);
-        }
+    for (const cluster of dayClusters) {
+      if (clusterHasGanttRow(listAnchor, cluster, ganttHover, timelineWindow)) {
+        keys.add(cluster.key);
       }
     }
     return keys;
   })();
 
-  $: listDayCharts = (() => {
-    const charts = new Map();
-    if (tab !== 'list') return charts;
-    for (const group of listDaySections) {
-      const chart = dayGanttChart(
-        group.key,
-        visibleReservations,
-        todayKey,
-        nowMs,
-        timelineWindow
-      );
-      if (chart.rows.length) charts.set(group.key, chart);
-    }
-    return charts;
+  // The day's timeline, drawn large: the list only ever shows one day, so the
+  // chart gets the room the whole agenda used to take.
+  $: dayChart = (() => {
+    if (tab !== 'list') return null;
+    const chart = dayGanttChart(
+      listAnchor,
+      visibleReservations,
+      todayKey,
+      nowMs,
+      timelineWindow,
+      areaColorMap
+    );
+    return chart.rows.length ? chart : null;
   })();
+
+  // --- Day scrubber ------------------------------------------------------
+  function weekdayLabel(key) {
+    const { year, month, day } = isoDateParts(key);
+    return new Intl.DateTimeFormat(LOCALE, { timeZone: 'UTC', weekday: 'short' }).format(
+      new Date(Date.UTC(year, month, day))
+    );
+  }
+
+  $: scrubDays = (() => {
+    const days = [];
+    for (let offset = 0; offset < SCRUB_DAYS; offset += 1) {
+      const key = shiftIsoDate(scrubStart, offset);
+      days.push({
+        key,
+        day: isoDateParts(key).day,
+        weekday: weekdayLabel(key),
+        today: key === todayKey,
+        active: key === listAnchor,
+        hasReservations: clustersByDay.has(key)
+      });
+    }
+    return days;
+  })();
+
+  // Keep the anchor inside the strip, recentring only when it steps out so a
+  // drag across the days does not shift them out from under the pointer.
+  function ensureScrubWindow() {
+    const last = shiftIsoDate(scrubStart, SCRUB_DAYS - 1);
+    if (listAnchor >= scrubStart && listAnchor <= last) return;
+    scrubStart = shiftIsoDate(listAnchor, -SCRUB_LEAD_DAYS);
+  }
+
+  function listAnchorLoaded(key) {
+    if (!listRange.start || !listRange.end) return false;
+    // A day of slack at each edge keeps scrubbing near the edge of the fetched
+    // range instant instead of firing a request per day.
+    return (
+      key >= shiftIsoDate(listRange.start, 1) && key <= shiftIsoDate(listRange.end, -1)
+    );
+  }
+
+  function scrollScrubStrip() {
+    if (typeof document === 'undefined') return;
+    const strip = document.querySelector('.day-scrubber');
+    if (!strip) return;
+    const chip = strip.querySelector(`[data-scrub-day="${listAnchor}"]`);
+    if (!chip) return;
+    const stripRect = strip.getBoundingClientRect();
+    const chipRect = chip.getBoundingClientRect();
+    if (chipRect.left < stripRect.left || chipRect.right > stripRect.right) {
+      strip.scrollLeft += chipRect.left - stripRect.left - (stripRect.width - chipRect.width) / 2;
+    }
+  }
+
+  // Move to a day: update the view, pull reservations if the day is outside
+  // what has been fetched, and keep the active chip in view. Jumping by date,
+  // by Prev/Next or by Today always refetches so the day shown is current;
+  // scrubbing only fetches when it runs off the end of the loaded range.
+  function applyListAnchor(key, { keepScrubWindow = false, reload = false } = {}) {
+    if (!key || !/^\d{4}-\d{2}-\d{2}$/.test(String(key))) return null;
+    listAnchor = key;
+    listFocusRef = '';
+    if (!keepScrubWindow) ensureScrubWindow();
+    const pending = reload || !listAnchorLoaded(key) ? loadReservations() : null;
+    tick().then(scrollScrubStrip);
+    return pending;
+  }
+
+  function scrubKeyAt(x, y) {
+    if (typeof document === 'undefined') return '';
+    const element = document.elementFromPoint(x, y);
+    const chip = element?.closest?.('[data-scrub-day]');
+    return chip?.getAttribute('data-scrub-day') || '';
+  }
+
+  function startScrub(event, key) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    scrubbing = true;
+    // Capture the pointer so a drag keeps reporting while it crosses chips.
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Capture is a nicety; scrubbing still works without it.
+    }
+    if (key && key !== listAnchor) applyListAnchor(key, { keepScrubWindow: true });
+  }
+
+  function scrubOver(event) {
+    if (!scrubbing) return;
+    const key = scrubKeyAt(event.clientX, event.clientY);
+    if (key && key !== listAnchor) applyListAnchor(key, { keepScrubWindow: true });
+  }
+
+  function stopScrub() {
+    scrubbing = false;
+  }
+
+  function handleScrubKeydown(event) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    shiftListAnchor(event.key === 'ArrowLeft' ? -1 : 1);
+    tick().then(() => {
+      const chip = document.querySelector(`[data-scrub-day="${listAnchor}"]`);
+      if (chip && typeof chip.focus === 'function') chip.focus();
+    });
+  }
 
   $: selectedResourceIds = (form.resourceIds || []).map(String);
   $: selectedResources = resources.filter((r) => selectedResourceIds.includes(String(r.resourceId)));
@@ -1173,7 +1444,8 @@
     ganttReservations,
     modalGanttToolIds,
     editingRefs,
-    formRange
+    formRange,
+    areaColorMap
   );
   $: modalGanttWindow = ganttWindowFor(
     formRange,
@@ -1314,7 +1586,7 @@
     if (tab === 'list') {
       const start = listAnchor || isoDate(new Date());
       return {
-        start: `${start}T00:00:00`,
+        start: `${shiftIsoDate(start, -LIST_LOOKBACK_DAYS)}T00:00:00`,
         end: `${shiftIsoDate(start, LIST_WINDOW_DAYS)}T23:59:59`
       };
     }
@@ -1339,6 +1611,13 @@
       // Ignore a response that a newer request has already superseded.
       if (requestId !== reservationsRequestId) return;
       reservations = data.reservations || [];
+      // Remember which days the list has in hand so stepping between them does
+      // not refetch what is already loaded; the calendar month is a different
+      // window, so leaving the list forgets it.
+      listRange =
+        tab === 'list'
+          ? { start: String(range.start).slice(0, 10), end: String(range.end).slice(0, 10) }
+          : { start: '', end: '' };
     } finally {
       if (requestId === reservationsRequestId) reservationsLoading = false;
     }
@@ -1413,18 +1692,15 @@
   }
 
   function setListAnchor(key) {
-    if (!key) return;
-    listAnchor = key;
-    listFocusRef = '';
-    loadReservations();
+    applyListAnchor(key, { reload: true });
   }
 
   function shiftListAnchor(days) {
-    setListAnchor(shiftIsoDate(listAnchor, days));
+    applyListAnchor(shiftIsoDate(listAnchor, days), { reload: true });
   }
 
   function jumpToToday() {
-    setListAnchor(isoDate(new Date()));
+    applyListAnchor(isoDate(new Date()), { reload: true });
   }
 
   // Tool maintenance history links come from Airtable; only follow absolute
@@ -1586,11 +1862,16 @@
   }
 
   async function openInList(reservation) {
-    listAnchor = isoDate(new Date(reservation.startDate));
-    listFocusRef = reservation.referenceNumber || '';
+    const key = isoDate(new Date(reservation.startDate));
+    const focus = reservation.referenceNumber || '';
     if (tab === 'list') {
-      await loadReservations();
+      const pending = applyListAnchor(key);
+      listFocusRef = focus;
+      if (pending) await pending;
     } else {
+      listAnchor = key;
+      ensureScrubWindow();
+      listFocusRef = focus;
       await setTab('list');
     }
     await tick();
@@ -1602,11 +1883,12 @@
       openInList(reservation);
       return;
     }
-    listAnchor = dayKey;
-    listFocusRef = '';
     if (tab === 'list') {
-      loadReservations();
+      applyListAnchor(dayKey);
     } else {
+      listAnchor = dayKey;
+      ensureScrubWindow();
+      listFocusRef = '';
       setTab('list');
     }
   }
@@ -1639,7 +1921,8 @@
       ganttReservations,
       selectedResources.map((r) => String(r.resourceId)),
       editingRefs,
-      range
+      range,
+      areaColorMap
     ).filter((bar) => bar.conflict);
     if (conflicts.length) {
       error = `Conflicts with ${conflicts.length} existing reservation(s) for the selected tool(s)`;
@@ -1816,7 +2099,13 @@
 <svelte:head>
   <title>{config?.appName || 'Protohaven Reservations'}</title>
 </svelte:head>
-<svelte:window on:keydown={handleKeydown} on:click={handleWindowClick} />
+<svelte:window
+  on:keydown={handleKeydown}
+  on:click={handleWindowClick}
+  on:pointermove={scrubOver}
+  on:pointerup={stopScrub}
+  on:pointercancel={stopScrub}
+/>
 
 <div class="toast-container position-fixed top-0 end-0 p-3" style="z-index: 1080;">
   {#if message}
@@ -2038,12 +2327,12 @@
           {/each}
         </div>
         <div class="calendar-grid">
-          {#each calendarCells as cell}
+          {#each paintedCalendarCells as cell (cell.key)}
             <div class="day-cell" class:outside={!cell.inMonth} class:today={cell.today} role="button" tabindex="0" data-day={cell.key} on:click={() => openDayInList(cell.key)} on:keydown={(e) => e.key === 'Enter' && openDayInList(cell.key)}>
               <div class="day-number">{cell.day}</div>
               <div class="day-reservations">
-                {#each cell.clusters.slice(0, 3) as cluster}
-                  <button class="cal-event" class:not-mine={!clusterBelongsToMe(cluster)} style={`background:${calendarBackground(cluster.reservations[0]?.resource?.color)}`} title={`${cluster.title} — click to view in reservations list`} on:click|stopPropagation={() => openInList(cluster.reservations[0])}>
+                {#each cell.clusters.slice(0, 3) as cluster (cluster.key)}
+                  <button class="cal-event" class:mine={clusterBelongsToMe(cluster)} class:not-mine={!clusterBelongsToMe(cluster)} style={`background:${cluster.color}; color:${cluster.textColor}`} title={`${cluster.area || cluster.title} — ${cluster.title} — click to view in reservations list`} on:click|stopPropagation={() => openInList(cluster.reservations[0])}>
                     {fmtTime(cluster.startDate)} {cluster.title}
                     {#if cluster.reservations.length > 1}<span class="badge rounded-pill text-bg-light ms-1">{cluster.reservations.length}</span>{/if}
                   </button>
@@ -2058,10 +2347,15 @@
           {/each}
         </div>
         </div>
+        {#if calendarLegend.length}
+          <div class="calendar-legend mt-2">
+            <AreaLegend items={calendarLegend} label="Area colours this month" />
+          </div>
+        {/if}
       </section>
     {:else if tab === 'list'}
-      <section class="card shadow-sm p-3">
-        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+      <section class="card shadow-sm p-3 day-view" aria-busy={reservationsLoading}>
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
           <h2 class="h4 mb-0">Reservations</h2>
           <div class="d-flex flex-wrap align-items-center gap-2" role="group" aria-label="Jump to a date">
             <button class="btn btn-sm btn-outline-secondary" aria-label="Previous day" on:click={() => shiftListAnchor(-1)}>‹ Prev</button>
@@ -2070,59 +2364,91 @@
             <button class="btn btn-sm btn-outline-primary" on:click={jumpToToday}>Today</button>
           </div>
         </div>
-        {#if listDaySections.length === 0}
-          <p class="text-muted">No reservations from {fmtDayHeading(listAnchor)} onward.</p>
+        <div
+          class="day-scrubber"
+          role="group"
+          aria-label="Scrub through days"
+          on:keydown={handleScrubKeydown}
+        >
+          {#each scrubDays as day (day.key)}
+            <button
+              type="button"
+              class="scrub-day"
+              class:active={day.active}
+              class:today={day.today}
+              class:booked={day.hasReservations}
+              data-scrub-day={day.key}
+              aria-pressed={day.active}
+              aria-label={`${fmtDayHeading(day.key)}${day.hasReservations ? ' — has reservations' : ' — no reservations'}`}
+              on:pointerdown={(event) => startScrub(event, day.key)}
+              on:click={() => applyListAnchor(day.key)}
+            >
+              <span class="scrub-weekday">{day.weekday}</span>
+              <span class="scrub-day-number">{day.day}</span>
+              {#if day.hasReservations}<span class="scrub-booked-mark" aria-hidden="true"></span>{/if}
+            </button>
+          {/each}
+        </div>
+        <div class="day-view-heading d-flex flex-wrap align-items-center gap-2 mt-3 mb-2">
+          <h3 class="h5 mb-0">{fmtDayHeading(listAnchor)}</h3>
+          {#if listAnchor === todayKey}<span class="badge text-bg-primary">Today</span>{/if}
+        </div>
+        {#if dayLegend.length}
+          <div class="day-view-legend mb-2">
+            <AreaLegend items={dayLegend} label="Area colours for this day" />
+          </div>
+        {/if}
+        {#if dayChart}
+          <div class="day-timeline mb-3" data-gantt="day">
+            <ReservationGantt
+              size="large"
+              rows={dayChart.rows}
+              bars={dayChart.bars}
+              windowStart={dayChart.windowStart}
+              windowEnd={dayChart.windowEnd}
+              anchors={dayChart.anchors}
+              highlightRow={ganttHover.dayKey === listAnchor ? ganttHover.rowId : null}
+              ariaLabel={`${fmtDayHeading(listAnchor)} reservations timeline`}
+              onHover={(rowId) => setGanttHover(listAnchor, rowId)}
+              emptyMessage="Nothing booked during opening hours"
+            />
+          </div>
+        {/if}
+        {#if dayClusters.length === 0}
+          <p class="text-muted mb-0 empty-day">No reservations</p>
         {:else}
           <div class="table-responsive">
-            <table class="table table-hover align-middle reservations-table" aria-label="Reservations">
+            <table class="table table-hover align-middle reservations-table" aria-label={`Reservations for ${fmtDayHeading(listAnchor)}`}>
               <tbody>
-                {#each listDaySections as group (group.key)}
-                  <tr class="date-row" class:today={group.key === todayKey} data-day={group.key}>
-                    <th colspan="4">
-                      <span>{fmtDayHeading(group.key)}</span>
-                      {#if group.key === todayKey}<span class="badge text-bg-primary ms-2">Today</span>{/if}
-                    </th>
+                {#each dayClusters as cluster (cluster.key)}
+                  <tr
+                    class="reservation-row"
+                    class:mine={clusterBelongsToMe(cluster)}
+                    class:other-user={!clusterBelongsToMe(cluster)}
+                    class:focused={clusterHasFocus(cluster)}
+                    class:gantt-highlight={ganttHighlightedRows.has(cluster.key)}
+                    style={`--row-area:${(dayClusterFills.get(cluster.key) || {}).background || 'transparent'}`}
+                    data-reservation-ref={clusterFocusRef(cluster)}
+                    role="button"
+                    tabindex="0"
+                    on:click={() => editReservation(cluster.reservations[0])}
+                    on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}
+                  >
+                    <td>{fmtTime(cluster.startDate)} – {fmtEndStamp(cluster.startDate, cluster.endDate)}</td>
+                    <td>{fmtDuration(cluster.startDate, cluster.endDate)}</td>
+                    <td>
+                      {#each cluster.reservations as reservation, index (reservation.referenceNumber || index)}
+                        {#if index > 0}<span class="tool-sep">, </span>{/if}
+                        <button
+                          type="button"
+                          class="tool-link"
+                          title={`Edit reservation for ${displayResourceName(reservation.resource)}`}
+                          on:click|stopPropagation={() => editReservation(reservation)}
+                        >{displayResourceName(reservation.resource)}</button>
+                      {/each}
+                    </td>
+                    <td>{cluster.title}</td>
                   </tr>
-                  {#if listDayCharts.get(group.key)}
-                    {@const chart = listDayCharts.get(group.key)}
-                    <tr class="gantt-row" data-gantt-day={group.key}>
-                      <td colspan="4">
-                        <ReservationGantt
-                          rows={chart.rows}
-                          bars={chart.bars}
-                          windowStart={chart.windowStart}
-                          windowEnd={chart.windowEnd}
-                          anchors={chart.anchors}
-                          highlightRow={ganttHover.dayKey === group.key ? ganttHover.rowId : null}
-                          ariaLabel={`${fmtDayHeading(group.key)} reservations timeline`}
-                          onHover={(rowId) => setGanttHover(group.key, rowId)}
-                        />
-                      </td>
-                    </tr>
-                  {/if}
-                  {#if group.clusters.length === 0}
-                    <tr class="empty-row">
-                      <td colspan="4" class="text-muted">No reservations</td>
-                    </tr>
-                  {/if}
-                  {#each group.clusters as cluster (cluster.key)}
-                    <tr class="reservation-row" class:mine={clusterBelongsToMe(cluster)} class:other-user={!clusterBelongsToMe(cluster)} class:focused={clusterHasFocus(cluster)} class:gantt-highlight={ganttHighlightedRows.has(cluster.key)} data-reservation-ref={clusterFocusRef(cluster)} role="button" tabindex="0" on:click={() => editReservation(cluster.reservations[0])} on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}>
-                      <td>{fmtTime(cluster.startDate)} – {fmtEndStamp(cluster.startDate, cluster.endDate)}</td>
-                      <td>{fmtDuration(cluster.startDate, cluster.endDate)}</td>
-                      <td>
-                        {#each cluster.reservations as reservation, index (reservation.referenceNumber || index)}
-                          {#if index > 0}<span class="tool-sep">, </span>{/if}
-                          <button
-                            type="button"
-                            class="tool-link"
-                            title={`Edit reservation for ${displayResourceName(reservation.resource)}`}
-                            on:click|stopPropagation={() => editReservation(reservation)}
-                          >{displayResourceName(reservation.resource)}</button>
-                        {/each}
-                      </td>
-                      <td>{cluster.title}</td>
-                    </tr>
-                  {/each}
                 {/each}
               </tbody>
             </table>
@@ -2883,7 +3209,6 @@
     background: #fff;
   }
   .conflict-alert { font-weight: 600; }
-  .gantt-row > td { padding: 0.35rem 0.5rem 0.6rem; background: #fff; }
   .reservation-row.gantt-highlight > td { background-color: #e7f5fa; }
   .tutorial-link,
   .history-link { display: inline-flex; color: #0b5c72; }
@@ -2950,8 +3275,10 @@
   .picker-hint { font-size: 0.75rem; }
   .reservation-row { cursor: pointer; }
   .reservation-row.mine > td { background-color: #eef8fc; }
-  .reservation-row.mine > td:first-child {
-    box-shadow: inset 3px 0 0 var(--bs-primary, #68c8e1);
+  /* A stripe in the booking's area colour ties each row to its bar on the
+     timeline; other members' rows carry the muted version of that colour. */
+  .reservation-row > td:first-child {
+    box-shadow: inset 4px 0 0 var(--row-area, transparent);
   }
   .reservation-row.other-user > td { color: #6c757d; }
   .reservation-row.focused > td {
@@ -2963,16 +3290,67 @@
     100% { background-color: #fff3cd; }
   }
   .list-date-input { width: 11rem; }
-  .date-row th {
+  /* The day scrubber: one chip per day, dragged left/right to step through
+     the calendar without hunting for the next/previous buttons. */
+  .day-scrubber {
+    display: flex;
+    gap: 0.25rem;
+    overflow-x: auto;
+    padding-bottom: 0.25rem;
+    border-bottom: 1px solid #dee2e6;
+    touch-action: pan-y;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: grab;
+  }
+  .day-scrubber:active { cursor: grabbing; }
+  .scrub-day {
+    position: relative;
+    flex: 1 0 3.1rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.05rem;
+    padding: 0.35rem 0.35rem 0.45rem;
+    border: 1px solid transparent;
+    border-radius: 0.375rem;
     background: #f8f9fa;
-    font-weight: 600;
     color: #495057;
+    font: inherit;
+    line-height: 1.15;
+    cursor: inherit;
   }
-  .date-row.today th {
-    background: #e7f5fa;
-    color: #0b5c72;
-    box-shadow: inset 3px 0 0 var(--bs-primary, #68c8e1);
+  .scrub-day:hover { background: #e9ecef; }
+  .scrub-day:focus-visible { outline: 2px solid #0b5c72; outline-offset: 1px; }
+  .scrub-weekday {
+    font-size: 0.62rem;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: #6c757d;
   }
+  .scrub-day-number { font-size: 0.95rem; font-weight: 600; }
+  .scrub-day.today { border-color: var(--bs-primary, #68c8e1); }
+  .scrub-day.active { background: #0b5c72; color: #fff; }
+  .scrub-day.active .scrub-weekday { color: #cfe9f2; }
+  .scrub-booked-mark {
+    position: absolute;
+    bottom: 0.2rem;
+    width: 0.3rem;
+    height: 0.3rem;
+    border-radius: 50%;
+    background: var(--bs-primary, #68c8e1);
+  }
+  .scrub-day.active .scrub-booked-mark { background: #fff; }
+  .day-view-heading { color: #0b5c72; }
+  .day-timeline {
+    border: 1px solid #dee2e6;
+    border-radius: 0.375rem;
+    padding: 0.65rem 0.9rem 0.75rem;
+    background: #fff;
+  }
+  .calendar-legend,
+  .day-view-legend { color: #495057; }
+  .empty-day { padding: 0.5rem 0; }
   .status-label { font-weight: 600; }
   .red-tagged { opacity: 0.65; }
   .red-tagged .flex-grow-1 { filter: grayscale(1); }
@@ -3044,10 +3422,11 @@
     white-space: nowrap;
     text-overflow: ellipsis;
   }
-  .cal-event.not-mine {
-    filter: grayscale(1);
-    opacity: 0.55;
-  }
+  /* Other members' blocks arrive already desaturated and slightly lifted, so
+     they stay readable while the signed-in member's own bookings lead.
+     Their labels stay upright rather than dimmed further. */
+  .cal-event.mine { font-weight: 600; }
+  .cal-event.not-mine { opacity: 0.95; }
   .more {
     border: 0;
     background: none;
@@ -3105,16 +3484,14 @@
       box-shadow: none;
       font-weight: 600;
     }
-    .reservations-table tr.reservation-row.mine {
-      box-shadow: inset 3px 0 0 var(--bs-primary, #68c8e1);
+    .reservations-table tr.reservation-row {
+      box-shadow: inset 4px 0 0 var(--row-area, transparent);
     }
     .reservations-table tr.reservation-row:last-child {
       border-bottom: 0;
     }
-    .reservations-table .date-row th {
-      padding: 0.4rem 0.5rem;
-      margin-top: 0.5rem;
-    }
+    .scrub-day { flex: 0 0 3.4rem; }
+    .day-timeline { padding: 0.5rem; }
     .selected-tool-status { grid-column: 1 / -1; grid-row: 2; text-align: left; }
     .resource-sort { width: 100%; }
   }
