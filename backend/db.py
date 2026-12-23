@@ -120,7 +120,20 @@ CREATE TABLE IF NOT EXISTS reservations (
     updated_at TEXT NOT NULL,
     reminder_sent INTEGER NOT NULL DEFAULT 0,
     cancellation_notified INTEGER NOT NULL DEFAULT 0,
-    source TEXT NOT NULL DEFAULT 'local'
+    source TEXT NOT NULL DEFAULT 'local',
+    booked_reference TEXT
+);
+
+-- Local creations/edits/deletions waiting to be mirrored onto Booked. One
+-- entry per reservation reference: the latest action wins.
+CREATE TABLE IF NOT EXISTS booked_sync_outbox (
+    reference_number TEXT PRIMARY KEY,
+    action TEXT NOT NULL,
+    booked_reference TEXT,
+    payload TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_reservations_start ON reservations(start_time);
@@ -141,6 +154,13 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE reservations ADD COLUMN source TEXT NOT NULL DEFAULT 'local'"
             )
+        if "booked_reference" not in columns:
+            conn.execute("ALTER TABLE reservations ADD COLUMN booked_reference TEXT")
+        # Imported rows predate the column; their Booked reference is their own.
+        conn.execute(
+            "UPDATE reservations SET booked_reference = reference_number "
+            "WHERE source = 'booked' AND (booked_reference IS NULL OR booked_reference = '')"
+        )
 
 
 def _snapshot_resource(row: sqlite3.Row) -> dict[str, Any]:
@@ -232,6 +252,11 @@ def _reservation_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
         "source": row["source"] if "source" in row.keys() else "local",
+        "bookedReference": (
+            row["booked_reference"]
+            if "booked_reference" in row.keys() and row["booked_reference"]
+            else None
+        ),
     }
 
 
@@ -318,6 +343,7 @@ def create_reservation(
     *,
     title: str,
     description: Optional[str] = None,
+    reference_number: Optional[str] = None,
 ) -> dict[str, Any]:
     if end <= start:
         raise ValueError("endDateTime must be after startDateTime")
@@ -329,7 +355,16 @@ def create_reservation(
             raise ValueError(
                 f"Resource {resource_id} already has a reservation in that time range"
             )
-        ref = _next_reference(conn)
+        ref = (
+            str(reference_number).strip() if reference_number else _next_reference(conn)
+        )
+        if (
+            reference_number
+            and conn.execute(
+                "SELECT 1 FROM reservations WHERE reference_number = ?", (ref,)
+            ).fetchone()
+        ):
+            raise ValueError(f"Reservation {ref} already exists")
         cur = conn.execute(
             "INSERT INTO reservations(reference_number, user_id, user_email, "
             "user_name, user_roles, resource_id, resource_name, resource_area, "
@@ -488,14 +523,24 @@ def upsert_booked_reservation(record: dict[str, Any]) -> dict[str, Any]:
     if end <= start:
         raise ValueError("Booked reservation end must be after start")
     ts = now_iso()
+    remote_reference = reference_number
     with db() as conn:
+        # A reservation this service pushed to Booked under a different remote
+        # reference is updated in place rather than duplicated.
+        linked = conn.execute(
+            "SELECT reference_number FROM reservations "
+            "WHERE booked_reference = ? AND reference_number != ?",
+            (remote_reference, reference_number),
+        ).fetchone()
+        if linked is not None:
+            reference_number = str(linked["reference_number"])
         conn.execute(
             "INSERT INTO reservations(reference_number, user_id, user_email, "
             "user_name, user_roles, resource_id, resource_name, resource_area, "
             "resource_tool_code, resource_color, resource_custom_attributes, "
             "title, description, start_time, end_time, created_at, updated_at, "
-            "reminder_sent, cancellation_notified, source) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,'booked') "
+            "reminder_sent, cancellation_notified, source, booked_reference) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,'booked',?) "
             "ON CONFLICT(reference_number) DO UPDATE SET "
             "user_id=excluded.user_id, user_email=excluded.user_email, "
             "user_name=excluded.user_name, user_roles=excluded.user_roles, "
@@ -506,7 +551,8 @@ def upsert_booked_reservation(record: dict[str, Any]) -> dict[str, Any]:
             "resource_custom_attributes=excluded.resource_custom_attributes, "
             "title=excluded.title, description=excluded.description, "
             "start_time=excluded.start_time, end_time=excluded.end_time, "
-            "updated_at=excluded.updated_at, source='booked'",
+            "updated_at=excluded.updated_at, source='booked', "
+            "booked_reference=excluded.booked_reference",
             (
                 reference_number,
                 str(record.get("userId") or ""),
@@ -525,6 +571,7 @@ def upsert_booked_reservation(record: dict[str, Any]) -> dict[str, Any]:
                 to_utc(end).isoformat(),
                 ts,
                 ts,
+                remote_reference,
             ),
         )
     return get_reservation_by_ref(reference_number)  # type: ignore[return-value]
@@ -538,14 +585,15 @@ def delete_stale_booked_reservations(
     end_utc = to_utc(end).isoformat()
     with db() as conn:
         rows = conn.execute(
-            "SELECT reference_number FROM reservations "
+            "SELECT reference_number, booked_reference FROM reservations "
             "WHERE source = 'booked' AND start_time >= ? AND start_time <= ?",
             (start_utc, end_utc),
         ).fetchall()
         stale = [
             row["reference_number"]
             for row in rows
-            if str(row["reference_number"]) not in keep_references
+            if str(row["booked_reference"] or row["reference_number"])
+            not in keep_references
         ]
         if stale:
             placeholders = ",".join("?" for _ in stale)
@@ -565,6 +613,75 @@ def delete_reservation(reference_number: str) -> Optional[dict[str, Any]]:
             "DELETE FROM reservations WHERE reference_number = ?", (reference_number,)
         )
     return reservation
+
+
+def set_booked_reference(reference_number: str, booked_reference: str) -> None:
+    """Remember the reference Booked assigned to a reservation pushed from here."""
+    with db() as conn:
+        conn.execute(
+            "UPDATE reservations SET booked_reference = ?, updated_at = ? "
+            "WHERE reference_number = ?",
+            (str(booked_reference), now_iso(), reference_number),
+        )
+
+
+def enqueue_booked_change(
+    reference_number: str,
+    action: str,
+    *,
+    payload: Optional[str] = None,
+    booked_reference: Optional[str] = None,
+) -> None:
+    """Queue a local reservation change to be mirrored onto Booked.
+
+    One row per reservation: a newer change replaces whatever was pending for
+    it (for example a create followed by a delete only needs the delete).
+    """
+    ts = now_iso()
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO booked_sync_outbox(reference_number, action, "
+            "booked_reference, payload, attempts, created_at, updated_at) "
+            "VALUES (?,?,?,?,0,?,?) "
+            "ON CONFLICT(reference_number) DO UPDATE SET "
+            "action=excluded.action, "
+            "booked_reference=COALESCE(excluded.booked_reference, "
+            "booked_sync_outbox.booked_reference), "
+            "payload=excluded.payload, attempts=0, updated_at=excluded.updated_at",
+            (
+                str(reference_number),
+                str(action),
+                str(booked_reference) if booked_reference else None,
+                payload,
+                ts,
+                ts,
+            ),
+        )
+
+
+def list_booked_changes() -> list[dict[str, Any]]:
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM booked_sync_outbox ORDER BY created_at, reference_number"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_booked_change(reference_number: str) -> None:
+    with db() as conn:
+        conn.execute(
+            "DELETE FROM booked_sync_outbox WHERE reference_number = ?",
+            (str(reference_number),),
+        )
+
+
+def bump_booked_change_attempts(reference_number: str) -> None:
+    with db() as conn:
+        conn.execute(
+            "UPDATE booked_sync_outbox SET attempts = attempts + 1, updated_at = ? "
+            "WHERE reference_number = ?",
+            (now_iso(), str(reference_number)),
+        )
 
 
 def mark_reminder_sent(reference_number: str) -> None:

@@ -286,26 +286,40 @@ resources, areas, and reservations.
 
 ## Booked reservation sync
 
-To mirror reservations from a legacy Booked Scheduler instance, configure:
+Reservations are mirrored in both directions with a legacy Booked Scheduler
+instance. Configure:
 
 ```yaml
 booked:
   sync:
     enabled: true
+    push_enabled: true   # false keeps the sync pull-only
     # Booked's REST API root (not the bare host, and no index.php).
     base_url: https://reserve.protohaven.org/Web/Services/
     interval_seconds: 1800
     jitter_seconds: 120
 ```
 
-When enabled, the background scheduler polls `Reservations/` from that Booked
-API at startup and roughly every 30 minutes with a small random offset. Imported
-reservations are stamped with `source=booked`, upserted by reference number, and
-stale imported rows in the sync window are removed. Local reservations are never
-modified by the sync. Booked's reservation payloads usually carry only a
-`userId`, so the sync also reads `Users/` to turn those ids into member names
-(refreshed at most every six hours, and skipped for the run if that lookup
-fails).
+**Booked to here.** The background scheduler polls `Reservations/` from that
+Booked API at startup and roughly every 30 minutes with a small random offset.
+Imported reservations are stamped with `source=booked`, upserted by reference
+number, and stale imported rows in the sync window are removed (a booking
+deleted in Booked disappears here too). Booked's reservation payloads usually
+carry only a `userId`, so the sync also reads `Users/` to turn those ids into
+member names (refreshed at most every six hours, and skipped for the run if that
+lookup fails).
+
+**Here to Booked.** Creating, editing or cancelling a reservation in this app
+is mirrored onto Booked immediately: new bookings are posted to `Reservations/`,
+edits replace the remote booking (delete then create, since Booked's REST API
+has no in-place update), and cancellations delete the remote reservation. Each
+change is written to a local outbox first, so if Booked is unreachable the
+booking still succeeds locally and the change is retried on the next sync run.
+The reference number Booked assigns is stored on the reservation
+(`bookedReference`), so a booking pushed from here is updated rather than
+duplicated when Booked returns it on the next poll. Requests arriving through
+the Booked-compatible `/Reservations/` endpoints are never pushed back out.
+
 
 ## Airtable resources
 

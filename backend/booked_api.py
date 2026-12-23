@@ -137,6 +137,15 @@ def _automation_user(data: dict[str, Any]) -> dict[str, Any]:
 @bp.route("/Reservations/", methods=["POST"])
 def reservations_create():
     data = request.get_json(silent=True) or {}
+    # A peer sync pushes its own reference number so both sides share one id;
+    # re-sending the same booking returns the existing row instead of a clone.
+    reference_number = str(
+        data.get("referenceNumber") or data.get("reference_number") or ""
+    ).strip()
+    if reference_number:
+        existing = get_reservation_by_ref(reference_number)
+        if existing:
+            return jsonify(existing)
     try:
         resources, start, end = validate_reservation_input(data)
     except (ValueError, TypeError) as exc:
@@ -151,6 +160,7 @@ def reservations_create():
             title=str(data.get("title") or "Reservation"),
             description=str(data.get("description") or ""),
             bypass_limits=True,  # Booked API is a trusted automation/admin surface.
+            reference_number=reference_number or None,
         )
     except (ValueError, RuntimeError) as exc:
         return jsonify({"errors": [str(exc)], "message": str(exc)}), 400

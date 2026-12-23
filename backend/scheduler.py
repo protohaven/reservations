@@ -62,10 +62,12 @@ def start_scheduler(app: Flask, interval_seconds: int = 60) -> None:
                 if booked_sync_enabled() and now >= next_booked_sync:
                     result = sync_booked_reservations()
                     log.info(
-                        "Booked reservation sync: fetched=%d upserted=%d deleted=%d",
+                        "Booked reservation sync: fetched=%d upserted=%d "
+                        "deleted=%d pushed=%d",
                         result.get("fetched", 0),
                         result.get("upserted", 0),
                         result.get("deleted", 0),
+                        result.get("pushed", 0),
                     )
                     next_booked_sync = (
                         time.monotonic()
