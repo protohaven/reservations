@@ -1,6 +1,6 @@
 """Tests for pushing local reservation changes out to a Booked API."""
 
-# pylint: disable=unused-argument
+# pylint: disable=unused-argument,redefined-outer-name
 
 from datetime import datetime, timedelta
 
@@ -75,10 +75,10 @@ class _FakeResponse:
 
 
 @pytest.fixture()
-def booked(monkeypatch):
+def booked_stub(monkeypatch):
     """Point the outbound mirror at a fake Booked API and record its calls."""
-    calls = {"post": [], "delete": []}
-    state = {"remote_reference": None, "post_fails": False}
+    calls: dict[str, list[dict[str, object]]] = {"post": [], "delete": []}
+    state: dict[str, object] = {"remote_reference": None, "post_fails": False}
 
     monkeypatch.setattr(booked_sync, "sync_enabled", lambda: True)
     monkeypatch.setattr(booked_sync, "sync_base_url", lambda: BOOKED_BASE)
@@ -103,8 +103,8 @@ def booked(monkeypatch):
     return calls, state
 
 
-def test_local_creation_is_pushed_to_booked(client, booked):
-    calls, state = booked
+def test_local_creation_is_pushed_to_booked(client, booked_stub):
+    calls, state = booked_stub
     state["remote_reference"] = "BOOKED-77"
     _login(client)
     resource = _resource(client)
@@ -134,8 +134,8 @@ def test_local_creation_is_pushed_to_booked(client, booked):
     assert list_booked_changes() == []
 
 
-def test_local_deletion_deletes_the_booked_reservation(client, booked):
-    calls, state = booked
+def test_local_deletion_deletes_the_booked_reservation(client, booked_stub):
+    calls, state = booked_stub
     state["remote_reference"] = "BOOKED-77"
     _login(client)
     resource = _resource(client)
@@ -151,8 +151,8 @@ def test_local_deletion_deletes_the_booked_reservation(client, booked):
     assert get_reservation_by_ref(created["referenceNumber"]) is None
 
 
-def test_local_edit_replaces_the_booked_reservation(client, booked):
-    calls, _state = booked
+def test_local_edit_replaces_the_booked_reservation(client, booked_stub):
+    calls, _state = booked_stub
     _login(client)
     resource_a = _resource(client, "Metal - Welder")
     resource_b = _resource(client, "Metal - Grinder")
@@ -190,8 +190,8 @@ def test_local_edit_replaces_the_booked_reservation(client, booked):
     ]
 
 
-def test_failed_push_stays_queued_and_retries(client, booked):
-    calls, state = booked
+def test_failed_push_stays_queued_and_retries(client, booked_stub):
+    calls, state = booked_stub
     _login(client)
     resource = _resource(client)
     start, end = _slot()
@@ -218,8 +218,8 @@ def test_failed_push_stays_queued_and_retries(client, booked):
     assert calls["post"][0]["json"]["referenceNumber"] == created["referenceNumber"]
 
 
-def test_sync_retries_queued_changes(client, booked, monkeypatch):
-    _calls, state = booked
+def test_sync_retries_queued_changes(client, booked_stub, monkeypatch):
+    _calls, state = booked_stub
     _login(client)
     resource = _resource(client)
     start, end = _slot()
@@ -238,13 +238,13 @@ def test_sync_retries_queued_changes(client, booked, monkeypatch):
     assert stored["bookedReference"] == created["referenceNumber"]
 
 
-def test_deleting_a_never_pushed_reservation_skips_booked(client, booked):
-    calls, _state = booked
+def test_deleting_a_never_pushed_reservation_skips_booked(client, booked_stub):
+    calls, _state = booked_stub
     _login(client)
     resource = _resource(client)
     start, end = _slot()
     # Booked is unreachable, so the creation is queued rather than pushed.
-    _calls, state = booked
+    _calls, state = booked_stub
     state["post_fails"] = True
     created = _book(client, resource, start, end).get_json()["reservations"][0]
     calls["delete"].clear()
@@ -256,8 +256,10 @@ def test_deleting_a_never_pushed_reservation_skips_booked(client, booked):
     assert list_booked_changes() == []
 
 
-def test_pull_uses_booked_reference_instead_of_duplicating(client, booked, monkeypatch):
-    _calls, state = booked
+def test_pull_uses_booked_reference_instead_of_duplicating(
+    client, booked_stub, monkeypatch
+):
+    _calls, state = booked_stub
     state["remote_reference"] = "BOOKED-77"
     _login(client)
     resource = _resource(client)
@@ -292,8 +294,8 @@ def test_pull_uses_booked_reference_instead_of_duplicating(client, booked, monke
     assert rows[0]["bookedReference"] == "BOOKED-77"
 
 
-def test_booked_api_requests_are_not_echoed_back(client, booked, monkeypatch):
-    calls, _state = booked
+def test_booked_api_requests_are_not_echoed_back(client, booked_stub, monkeypatch):
+    _calls, _state = booked_stub
     resource = _resource(client)
     start, end = _slot()
     monkeypatch.setattr(
