@@ -2009,6 +2009,12 @@ describe('reservations app', () => {
 
     const box = (el) => el.getBoundingClientRect();
 
+    // A way back to the legacy Booked scheduler sits beside Sign out.
+    cy.get('header a.old-scheduler-link')
+      .should('have.attr', 'href', 'https://reserve.protohaven.org')
+      .and('have.attr', 'target', '_blank')
+      .and('contain', 'Old scheduler');
+
     cy.get('header').then(($header) => {
       const header = box($header[0]);
       cy.get('header h1').then(($title) => {

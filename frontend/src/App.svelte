@@ -2223,7 +2223,14 @@
             {/if}
           </p>
         {/if}
-        <p class="mb-0">
+        <p class="mb-0 header-links">
+          <a
+            class="btn btn-link btn-sm p-0 align-baseline old-scheduler-link"
+            href="https://reserve.protohaven.org"
+            target="_blank"
+            rel="noopener noreferrer"
+          >Old scheduler ↗</a>
+          <span class="meta-sep">•</span>
           <button type="button" class="btn btn-link btn-sm p-0 align-baseline sign-out-link" on:click={logout}>Sign out</button>
         </p>
         {#if limitsOpen && limitSummary}

@@ -320,6 +320,9 @@ The reference number Booked assigns is stored on the reservation
 duplicated when Booked returns it on the next poll. Requests arriving through
 the Booked-compatible `/Reservations/` endpoints are never pushed back out.
 
+A link to the legacy scheduler (`https://reserve.protohaven.org`) sits beside
+Sign out in the app header.
+
 
 ## Airtable resources
 
