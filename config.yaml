@@ -62,7 +62,7 @@ reservations:
     end: ${BUSINESS_HOURS_END:-22}
   limits:
     default:
-      max_active: ${RESERVATION_MAX_ACTIVE:-4}
+      max_active: ${RESERVATION_MAX_ACTIVE:-10}
       max_per_week: ${RESERVATION_MAX_PER_WEEK:-10}
       max_duration_hours: ${RESERVATION_MAX_DURATION_HOURS:-4}
       lead_time_days: ${RESERVATION_LEAD_TIME_DAYS:-14}
