@@ -1875,11 +1875,54 @@ describe('reservations app', () => {
     );
     cy.contains('button.cal-event', 'Metal Worker').should('be.visible');
     cy.contains('button.cal-event', 'Ada Lovelace').should('not.exist');
+    // Woodshop keeps its legend entry so the filter can switch areas directly.
+    cy.contains('.calendar-legend button.area-legend-button', 'Woodshop').should('be.visible');
 
     // Clicking the active area again clears the filter.
     cy.contains('.calendar-legend button.area-legend-button', 'Metal').click();
     cy.get('.area-chip').should('have.length', 0);
     cy.contains('button.cal-event', 'Ada Lovelace').should('be.visible');
+  });
+
+  it('applies the area filter from the day-view legend on the Reservations list', () => {
+    const metalBooking = reservationFixture({
+      referenceNumber: 'METAL1',
+      resourceId: 4,
+      userId: 'user-2',
+      user: { id: 'user-2', email: 'grace@example.org', name: 'Grace Hopper' },
+      title: 'Metal Worker',
+      startDate: localIso(futureDay(1), 14, 0),
+      endDate: localIso(futureDay(1), 16, 0),
+      resource: { ...resourceSnapshot(4), resourceId: 4 }
+    });
+    mountApp({
+      hash: 'list',
+      reservations: () => [...reservationFixtures(), metalBooking]
+    });
+    openListDay();
+
+    cy.contains('.day-view-legend button.area-legend-button', 'Metal').click();
+    cy.get('.area-chip').should('have.length', 1).and('contain', 'Metal');
+    cy.contains('tr.reservation-row', 'Metal Worker').should('be.visible');
+    cy.contains('tr.reservation-row', 'Table Saw').should('not.exist');
+    cy.contains('.day-view-legend button.area-legend-button', 'Metal').should(
+      'have.attr',
+      'aria-pressed',
+      'true'
+    );
+
+    // Every area in the day stays in the legend, so the filter can be switched
+    // straight to another area.
+    cy.contains('.day-view-legend button.area-legend-button', 'Woodshop').click();
+    cy.get('.area-chip').should('have.length', 1).and('contain', 'Woodshop');
+    cy.contains('tr.reservation-row', 'Table Saw').should('be.visible');
+    cy.contains('tr.reservation-row', 'Metal Worker').should('not.exist');
+
+    // Clicking the active area again clears the filter.
+    cy.contains('.day-view-legend button.area-legend-button', 'Woodshop').click();
+    cy.get('.area-chip').should('have.length', 0);
+    cy.contains('tr.reservation-row', 'Table Saw').should('be.visible');
+    cy.contains('tr.reservation-row', 'Metal Worker').should('be.visible');
   });
 
   it('persists top-level filters in the URL across reloads', () => {

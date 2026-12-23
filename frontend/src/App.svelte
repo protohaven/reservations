@@ -1132,20 +1132,28 @@
     if (toolFilterIds.length && !toolFilterIds.includes(reservationToolId(r))) return false;
     return true;
   });
+  // The legends list every area with a booking in view even while an area
+  // filter is on, so the other entries stay clickable (and the active one can
+  // be clicked again to clear the filter).
+  $: legendSourceReservations = reservations.filter(
+    (r) => !toolFilterIds.length || toolFilterIds.includes(reservationToolId(r))
+  );
   // Clustering every reservation into the month grid is the expensive part of
   // painting the calendar, so keep the computed cells per month until the list
   // they were built from changes.
-  let calendarCellsCache = { source: null, months: new Map() };
+  const calendarCellsCache = new WeakMap();
 
   function cachedCalendarCells(year, month, list) {
-    if (calendarCellsCache.source !== list) {
-      calendarCellsCache = { source: list, months: new Map() };
+    let months = calendarCellsCache.get(list);
+    if (!months) {
+      months = new Map();
+      calendarCellsCache.set(list, months);
     }
     const key = `${year}-${month}`;
-    let cells = calendarCellsCache.months.get(key);
+    let cells = months.get(key);
     if (!cells) {
       cells = buildCalendar(year, month, list);
-      calendarCellsCache.months.set(key, cells);
+      months.set(key, cells);
     }
     return cells;
   }
@@ -1197,14 +1205,17 @@
       return { ...cluster, color: fill.background, textColor: fill.color };
     })
   }));
+  $: legendCalendarCells = cachedCalendarCells(viewYear, viewMonth, legendSourceReservations);
   $: calendarLegend = legendForClusters(
-    calendarCells.filter((cell) => cell.inMonth).flatMap((cell) => cell.clusters),
+    legendCalendarCells.filter((cell) => cell.inMonth).flatMap((cell) => cell.clusters),
     areaColorMap
   );
   $: dayClusterFills = new Map(
     dayClusters.map((cluster) => [cluster.key, clusterFill(cluster, areaColorMap)])
   );
-  $: dayLegend = legendForClusters(dayClusters, areaColorMap);
+  $: legendDayClusters =
+    groupClustersByDay(clusterReservations(legendSourceReservations)).get(listAnchor) || [];
+  $: dayLegend = legendForClusters(legendDayClusters, areaColorMap);
 
   // --- Reservation timelines --------------------------------------------
   $: timelineWindow = timelineHours(config);
