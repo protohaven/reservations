@@ -2551,6 +2551,102 @@ describe('reservations app', () => {
       .and('not.contain', '·');
   });
 
+  it('keeps another member\'s booking out of the editor for non-admins', () => {
+    // The API blanks the owner's details on somebody else's booking; the row
+    // still shows the tool and times, but there is nothing for a member to
+    // click: no row button, no tool link, no modal.
+    const othersBooking = reservationFixture({
+      referenceNumber: 'R7',
+      resourceId: 3,
+      userId: 'user-2',
+      user: { id: 'user-2', email: '', name: '' },
+      userEmail: '',
+      userName: '',
+      title: 'Reservation',
+      description: '',
+      startDate: relativeIso(0, 13, 0),
+      endDate: relativeIso(0, 15, 0),
+      resource: { ...resourceSnapshot(3), resourceId: 3 }
+    });
+    mountApp({
+      hash: 'list',
+      admin: false,
+      reservations: () => [othersBooking, ...reservationFixtures().filter((r) => r.userId === 'user-1')]
+    });
+
+    const othersRow = () => cy.contains('tbody tr.reservation-row', 'Band Saw');
+    othersRow().should(($row) => {
+      expect($row).not.to.have.class('editable');
+      expect($row[0].hasAttribute('role'), 'row role').to.equal(false);
+      expect($row[0].hasAttribute('tabindex'), 'row tabindex').to.equal(false);
+      expect($row.find('button.tool-link'), 'tool links').to.have.length(0);
+      expect($row.find('.tool-name').text()).to.equal('Band Saw');
+    });
+
+    // Clicking it, or pressing Enter on it, opens nothing.
+    cy.location('hash').then((hash) => {
+      othersRow().click();
+      cy.get('.modal').should('not.exist');
+      othersRow().trigger('keydown', { key: 'Enter' });
+      cy.get('.modal').should('not.exist');
+      cy.location('hash').should('eq', hash);
+    });
+  });
+
+  it('still lets a non-admin open and edit their own booking from the list', () => {
+    const othersBooking = reservationFixture({
+      referenceNumber: 'R7',
+      resourceId: 3,
+      userId: 'user-2',
+      user: { id: 'user-2', email: '', name: '' },
+      userEmail: '',
+      userName: '',
+      title: 'Reservation',
+      description: '',
+      startDate: relativeIso(0, 13, 0),
+      endDate: relativeIso(0, 15, 0),
+      resource: { ...resourceSnapshot(3), resourceId: 3 }
+    });
+    mountApp({
+      hash: 'list',
+      admin: false,
+      reservations: () => [othersBooking, ...reservationFixtures().filter((r) => r.userId === 'user-1')]
+    });
+
+    openListDay();
+    cy.contains('tbody tr.reservation-row', 'Table Saw')
+      .should('have.class', 'editable')
+      .and('have.attr', 'role', 'button')
+      .find('button.tool-link')
+      .should('exist');
+    cy.contains('tbody tr.reservation-row', 'Table Saw').find('td').first().click();
+    cy.contains('.modal-title', 'Edit reservation').should('be.visible');
+  });
+
+  it('lets an admin open another member\'s booking from the list', () => {
+    const othersBooking = reservationFixture({
+      referenceNumber: 'R7',
+      resourceId: 3,
+      userId: 'user-2',
+      user: { id: 'user-2', email: 'grace@example.org', name: 'Grace Hopper' },
+      userEmail: 'grace@example.org',
+      userName: 'Grace Hopper',
+      title: 'Grace Hopper',
+      startDate: relativeIso(0, 13, 0),
+      endDate: relativeIso(0, 15, 0),
+      resource: { ...resourceSnapshot(3), resourceId: 3 }
+    });
+    mountApp({ hash: 'list', admin: true, reservations: () => [othersBooking] });
+
+    cy.contains('tbody tr.reservation-row', 'Band Saw')
+      .should('have.class', 'editable')
+      .find('button.tool-link')
+      .as('toolLink');
+    cy.get('@toolLink').click();
+    cy.contains('.modal-title', 'Edit reservation').should('be.visible');
+    cy.contains('label', 'Band Saw').find('input[type="checkbox"]').should('be.checked');
+  });
+
   it('edits and cancels an existing reservation from the list', () => {
     mountApp({ hash: 'list' });
     openListDay();

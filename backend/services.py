@@ -208,6 +208,34 @@ def _enforce_user_limits(
         )
 
 
+def is_reservation_owner(record: dict[str, Any], viewer: dict[str, Any]) -> bool:
+    """Whether ``record`` was booked by ``viewer``.
+
+    Imported Booked bookings store Booked's own numeric user id rather than the
+    OIDC id, so when the ids differ (or are missing) fall back to the email
+    address both sides carry.
+    """
+    viewer_id = str(viewer.get("id") or viewer.get("sub") or "")
+    user = record.get("user") or {}
+    owner_id = str(record.get("userId") or user.get("id") or "")
+    if viewer_id and owner_id and viewer_id == owner_id:
+        return True
+    viewer_email = str(viewer.get("email") or "").strip().lower()
+    owner_email = (
+        str(record.get("userEmail") or user.get("email") or "").strip().lower()
+    )
+    return bool(viewer_email) and viewer_email == owner_email
+
+
+def can_manage_reservation(record: dict[str, Any], actor: dict[str, Any]) -> bool:
+    """Whether ``actor`` may edit or cancel ``record``.
+
+    Only admins (``auth/admin_roles``) act on somebody else's booking; everyone
+    else is confined to their own.
+    """
+    return bool(actor.get("isAdmin")) or is_reservation_owner(record, actor)
+
+
 def can_bypass_limits(user: dict[str, Any]) -> bool:
     if user.get("isAdmin"):
         return True
@@ -319,8 +347,7 @@ def update_reservation(
     existing = get_reservation_by_ref(reference_number)
     if not existing:
         raise ValueError("Reservation not found")
-    actor_id = str(actor.get("id") or actor.get("sub") or "")
-    if not actor.get("isAdmin") and actor_id != str(existing["userId"]):
+    if not can_manage_reservation(existing, actor):
         raise PermissionError("You can only edit your own reservations")
 
     group = _reservation_group(existing)
@@ -391,13 +418,15 @@ def _reservation_group(existing: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def cancel_reservation(reference_number: str, actor: dict[str, Any]) -> dict[str, Any]:
-    reservation = delete_reservation(reference_number)
+    reservation = get_reservation_by_ref(reference_number)
     if not reservation:
         raise ValueError("Reservation not found")
-    actor_id = str(actor.get("id") or actor.get("sub") or "")
-    if not actor.get("isAdmin") and actor_id != str(reservation["userId"]):
+    if not can_manage_reservation(reservation, actor):
         raise PermissionError("You can only cancel your own reservations")
-    return reservation
+    deleted = delete_reservation(reference_number)
+    if not deleted:
+        raise ValueError("Reservation not found")
+    return deleted
 
 
 def grouped_resources() -> dict[str, list[dict[str, Any]]]:

@@ -13,7 +13,9 @@ from .services import (
     LimitError,
     area_color,
     can_bypass_limits,
+    can_manage_reservation,
     grouped_resources,
+    is_reservation_owner,
     make_reservations,
     update_reservation,
     user_limit_summary,
@@ -81,16 +83,7 @@ def reservations():
 
 def _is_own_reservation(row: dict, viewer: dict) -> bool:
     """Whether ``row`` belongs to the signed-in ``viewer``."""
-    viewer_id = str(viewer.get("id") or viewer.get("sub") or "")
-    user = row.get("user") or {}
-    owner_id = str(row.get("userId") or user.get("id") or "")
-    if viewer_id and owner_id and viewer_id == owner_id:
-        return True
-    # Imported bookings carry the Booked user id rather than the OIDC id, so
-    # fall back to the email address when both sides have one.
-    viewer_email = str(viewer.get("email") or "").strip().lower()
-    owner_email = str(row.get("userEmail") or user.get("email") or "").strip().lower()
-    return bool(viewer_email) and viewer_email == owner_email
+    return is_reservation_owner(row, viewer)
 
 
 def _without_owner_pii(row: dict, viewer: dict) -> dict:
@@ -188,8 +181,7 @@ def cancel_reservation(reference_number: str):
     reservation = get_reservation_by_ref(reference_number)
     if not reservation:
         return jsonify({"error": "Reservation not found"}), 404
-    actor_id = str(user.get("id") or user.get("sub") or "")
-    if not user.get("isAdmin") and actor_id != str(reservation["userId"]):
+    if not can_manage_reservation(reservation, user):
         return jsonify({"error": "You can only cancel your own reservations"}), 403
     deleted = delete_reservation(reference_number)
     if deleted:

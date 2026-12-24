@@ -54,6 +54,16 @@ list and on the timelines, but only admins (and the owner) see who a booking
 belongs to: for other members the API returns the booking's times and tools
 with the owner's name, email and free-text title/description blanked out.
 
+The same split applies to changes: a member can edit or cancel only their own
+bookings, and `PATCH`/`DELETE /api/reservations/<reference>` answers `403`
+otherwise. The UI does not offer what would be refused: only bookings the
+signed-in member may change are clickable rows (with their tool names as
+links) in the reservations list, and everybody else's are plain text.
+Acting on somebody else's booking needs a role listed in
+`auth/admin_roles` (`ADMIN_ROLES`, `Admin` by default) — add `Lead`, `Staff` or
+whatever your provider sends if those roles should manage members' bookings.
+That role also grants the admin powers above, so keep the list narrow.
+
 ## Run with Docker
 
 Start the shared Protohaven NocoDB stack first:

@@ -1211,6 +1211,13 @@
   $: clusteredReservations = clusterReservations(visibleReservations);
   $: clustersByDay = groupClustersByDay(clusteredReservations);
   $: dayClusters = clustersByDay.get(listAnchor) || [];
+  // Rows the signed-in member may open in the editor. Every record in a cluster
+  // shares one owner, so the first record speaks for the whole booking.
+  $: editableClusterKeys = new Set(
+    dayClusters
+      .filter((cluster) => canEditReservation((cluster.reservations || [])[0], admin, me))
+      .map((cluster) => cluster.key)
+  );
 
   // --- Colour indications ------------------------------------------------
   // Area name -> colour, then the fills painted onto the calendar blocks, the
@@ -2024,15 +2031,23 @@
     }
   }
 
-  function reservationBelongsToMe(reservation) {
-    const myId = String(me?.id || me?.sub || '');
+  function reservationBelongsToMe(reservation, viewer = me) {
+    const myId = String(viewer?.id || viewer?.sub || '');
     const reservationId = String(reservation?.userId || reservation?.user?.id || '');
     if (myId && reservationId) return myId === reservationId;
-    const myEmail = String(me?.email || '').toLowerCase();
+    const myEmail = String(viewer?.email || '').toLowerCase();
     const reservationEmail = String(
       reservation?.user?.email || reservation?.userEmail || ''
     ).toLowerCase();
     return Boolean(myEmail) && myEmail === reservationEmail;
+  }
+
+  // Opening a booking in the editor is limited to admins and to the member who
+  // made it; the API applies the same rule, so anything else would only end in
+  // a rejected save. Callers use this to drop the affordance altogether.
+  function canEditReservation(reservation, isAdmin = admin, viewer = me) {
+    if (!reservation) return false;
+    return Boolean(isAdmin) || reservationBelongsToMe(reservation, viewer);
   }
 
   function clusterBelongsToMe(cluster) {
@@ -2213,6 +2228,7 @@
   }
 
   function editReservation(reservation) {
+    if (!canEditReservation(reservation)) return;
     lightbox = null;
     const group = reservationsForEdit(reservation);
     const primary = group[0] || reservation;
@@ -2691,30 +2707,42 @@
             <table class="table table-hover align-middle reservations-table" aria-label={`Reservations for ${fmtDayHeading(listAnchor)}`}>
               <tbody>
                 {#each dayClusters as cluster (cluster.key)}
+                  {@const editable = editableClusterKeys.has(cluster.key)}
                   <tr
                     class="reservation-row"
+                    class:editable
                     class:mine={clusterBelongsToMe(cluster)}
                     class:other-user={!clusterBelongsToMe(cluster)}
                     class:focused={clusterHasFocus(cluster)}
                     class:gantt-highlight={ganttHighlightedRows.has(cluster.key)}
                     style={`--row-area:${(dayClusterFills.get(cluster.key) || {}).background || 'transparent'}`}
                     data-reservation-ref={clusterFocusRef(cluster)}
-                    role="button"
-                    tabindex="0"
-                    on:click={() => editReservation(cluster.reservations[0])}
-                    on:keydown={(e) => e.key === 'Enter' && editReservation(cluster.reservations[0])}
+                    role={editable ? 'button' : undefined}
+                    tabindex={editable ? '0' : undefined}
+                    aria-label={editable
+                      ? `Edit reservation for ${cluster.reservations
+                          .map((r) => displayResourceName(r.resource))
+                          .join(', ')}`
+                      : undefined}
+                    on:click={() => editable && editReservation(cluster.reservations[0])}
+                    on:keydown={(e) =>
+                      editable && e.key === 'Enter' && editReservation(cluster.reservations[0])}
                   >
                     <td>{fmtTime(cluster.startDate)} – {fmtEndStamp(cluster.startDate, cluster.endDate)}</td>
                     <td>{fmtDuration(cluster.startDate, cluster.endDate)}</td>
                     <td>
                       {#each cluster.reservations as reservation, index (reservation.referenceNumber || index)}
                         {#if index > 0}<span class="tool-sep">, </span>{/if}
-                        <button
-                          type="button"
-                          class="tool-link"
-                          title={`Edit reservation for ${displayResourceName(reservation.resource)}`}
-                          on:click|stopPropagation={() => editReservation(reservation)}
-                        >{displayResourceName(reservation.resource)}</button>
+                        {#if editable}
+                          <button
+                            type="button"
+                            class="tool-link"
+                            title={`Edit reservation for ${displayResourceName(reservation.resource)}`}
+                            on:click|stopPropagation={() => editReservation(reservation)}
+                          >{displayResourceName(reservation.resource)}</button>
+                        {:else}
+                          <span class="tool-name">{displayResourceName(reservation.resource)}</span>
+                        {/if}
                       {/each}
                     </td>
                     <td>{cluster.title}</td>
@@ -3604,7 +3632,8 @@
   }
   .picker-day.in-range.outside { color: #063a4a; }
   .picker-hint { font-size: 0.75rem; }
-  .reservation-row { cursor: pointer; }
+  .reservation-row.editable { cursor: pointer; }
+  .tool-name { color: inherit; }
   .reservation-row.mine > td { background-color: #eef8fc; }
   /* A stripe in the booking's area colour ties each row to its bar on the
      timeline; other members' rows carry the muted version of that colour. */
