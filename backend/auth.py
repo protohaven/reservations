@@ -12,6 +12,7 @@ from flask import Blueprint, abort, jsonify, redirect, request, session, url_for
 
 from .adapters.airtable import tools_table_url
 from .booked_sync import (
+    next_sync_at,
     push_enabled,
     reservation_url_template,
     sync_enabled,
@@ -162,6 +163,7 @@ def client_config():
                 "enabled": sync_enabled(),
                 "pushEnabled": push_enabled(),
                 "intervalSeconds": sync_interval_seconds(),
+                "nextSyncAt": next_sync_at(),
             },
             "businessHours": {
                 "start": int(get_config("reservations/business_hours/start", 10)),

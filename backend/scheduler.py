@@ -10,6 +10,7 @@ import time
 from flask import Flask
 
 from .adapters.airtable import db_mode, sync_resources
+from .booked_sync import set_next_sync_at
 from .booked_sync import sync_enabled as booked_sync_enabled
 from .booked_sync import sync_interval_seconds as booked_sync_interval_seconds
 from .booked_sync import sync_jitter_seconds as booked_sync_jitter_seconds
@@ -46,10 +47,20 @@ def start_scheduler(app: Flask, interval_seconds: int = 60) -> None:
     last_resource_refresh = 0.0
     booked_interval = booked_sync_interval_seconds()
     booked_jitter = booked_sync_jitter_seconds()
-    next_booked_sync = time.monotonic() + random.uniform(0, booked_jitter)
+
+    next_booked_sync = 0.0
+
+    def plan_next_booked_sync(delay: float) -> None:
+        # Keep the monotonic clock for the loop and the wall clock for the app,
+        # which reports the wait until the next poll to the browser.
+        nonlocal next_booked_sync
+        next_booked_sync = time.monotonic() + delay
+        set_next_sync_at(time.time() + delay if booked_sync_enabled() else None)
+
+    plan_next_booked_sync(random.uniform(0, booked_jitter))
 
     def loop() -> None:
-        nonlocal last_resource_refresh, next_booked_sync
+        nonlocal last_resource_refresh
         while True:
             try:
                 sent = send_reminders()
@@ -69,17 +80,13 @@ def start_scheduler(app: Flask, interval_seconds: int = 60) -> None:
                         result.get("deleted", 0),
                         result.get("pushed", 0),
                     )
-                    next_booked_sync = (
-                        time.monotonic()
-                        + booked_interval
-                        + random.uniform(0, booked_jitter)
+                    plan_next_booked_sync(
+                        booked_interval + random.uniform(0, booked_jitter)
                     )
             except Exception:  # pragma: no cover - defensive background loop
                 log.exception("Booked reservation sync failed")
-                next_booked_sync = (
-                    time.monotonic()
-                    + booked_interval
-                    + random.uniform(0, booked_jitter)
+                plan_next_booked_sync(
+                    booked_interval + random.uniform(0, booked_jitter)
                 )
             try:
                 now = time.monotonic()

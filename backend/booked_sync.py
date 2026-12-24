@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable
+from typing import Any, Iterable, Optional
 from urllib.parse import quote, urljoin
 
 import requests
@@ -37,6 +37,10 @@ log = logging.getLogger("booked_sync")
 # refreshing it is best-effort so a missing permission never breaks the sync.
 USER_REFRESH_SECONDS = 6 * 60 * 60
 _user_cache: dict[str, Any] = {"names": {}, "refreshed_at": None}
+# Epoch seconds of the next scheduled poll, kept by the background scheduler so
+# the app can tell how long a queued change has to wait. None until the
+# scheduler plans a run (or when no scheduler loop is running).
+_next_sync_at: Optional[float] = None
 
 
 DEFAULT_BOOKED_WEB_ROOT = "https://reserve.protohaven.org"
@@ -77,6 +81,19 @@ def push_enabled() -> bool:
     return sync_enabled() and as_bool(
         get_config("booked/sync/push_enabled"), default=True
     )
+
+
+def set_next_sync_at(when: Optional[float]) -> None:
+    """Record when the background scheduler will next poll Booked."""
+    global _next_sync_at  # pylint: disable=global-statement
+    _next_sync_at = when
+
+
+def next_sync_at() -> Optional[str]:
+    """ISO timestamp of the next planned Booked poll, or None if unscheduled."""
+    if _next_sync_at is None:
+        return None
+    return datetime.fromtimestamp(_next_sync_at, UTC).isoformat()
 
 
 def sync_interval_seconds() -> int:

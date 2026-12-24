@@ -1254,6 +1254,21 @@
       return { ...cluster, color: fill.background, textColor: fill.color };
     })
   }));
+  // An empty month is worth calling out only when the filters emptied it:
+  // without them the month would have bookings.
+  $: monthHasReservations = calendarCells.some(
+    (cell) => cell.inMonth && cell.clusters.length > 0
+  );
+  $: monthHasUnfilteredReservations = (() => {
+    const start = monthStartKey();
+    const end = monthEndKey();
+    return reservations.some((reservation) => {
+      const day = isoDate(new Date(reservation.startDate));
+      return day >= start && day <= end;
+    });
+  })();
+  $: calendarFilteredEmpty =
+    filtersActive && !monthHasReservations && monthHasUnfilteredReservations;
   $: legendCalendarCells = cachedCalendarCells(viewYear, viewMonth, legendSourceReservations);
   $: calendarLegend = legendForClusters(
     legendCalendarCells.filter((cell) => cell.inMonth).flatMap((cell) => cell.clusters),
@@ -1846,10 +1861,28 @@
       return `the last push failed after ${tries}; it retries ${every}.`;
     }
     if (editingPendingSync.queued) {
-      return 'queued for the next Booked sync run.';
+      const nextAt = Date.parse(String(sync.nextSyncAt || ''));
+      const wait = Number.isFinite(nextAt) ? formatSyncWait(nextAt - nowMs) : '';
+      return wait
+        ? `queued for sync ${wait}.`
+        : 'queued for the next Booked sync run.';
     }
     return 'no Booked reference yet; saving the reservation queues it for push.';
   })();
+
+  // "in 12 minutes" for the wait until the scheduler's next Booked poll.
+  function formatSyncWait(ms) {
+    if (!Number.isFinite(ms)) return '';
+    if (ms <= 60000) return 'in under a minute';
+    const minutes = Math.round(ms / 60000);
+    if (minutes < 60) return `in ${minutes} minute${minutes === 1 ? '' : 's'}`;
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    const hourPart = `${hours} hour${hours === 1 ? '' : 's'}`;
+    return rest
+      ? `in ${hourPart} ${rest} minute${rest === 1 ? '' : 's'}`
+      : `in ${hourPart}`;
+  }
 
   // Tool maintenance history links come from Airtable; only follow absolute
   // URLs so a malformed value can never turn into a relative link.
@@ -2533,6 +2566,16 @@
           <h2 class="h4 mb-0">{monthHeading}</h2>
           <button class="btn btn-outline-secondary" on:click={() => changeMonth(1)}>Next ›</button>
         </div>
+        {#if calendarFilteredEmpty}
+          <p class="text-muted mb-2 calendar-filter-empty">
+            No reservations in {monthHeading} with the current filters.
+            {' '}<button
+              type="button"
+              class="btn btn-link btn-sm p-0 align-baseline clear-filters-link"
+              on:click={clearFilters}
+            >Clear filters</button>
+          </p>
+        {/if}
         <div class="calendar-scroll">
         <div class="calendar-grid day-head">
           {#each ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as d}
@@ -3097,7 +3140,15 @@
             <tbody>
               {#if !filteredResources.length}
                 <tr>
-                  <td colspan="4" class="text-muted">No tools match the current filters.</td>
+                  <td colspan="4" class="text-muted">
+                    No tools match the current filters.{#if filtersActive}
+                      {' '}<button
+                        type="button"
+                        class="btn btn-link btn-sm p-0 align-baseline clear-filters-link"
+                        on:click={clearFilters}
+                      >Clear filters</button>
+                    {/if}
+                  </td>
                 </tr>
               {/if}
               {#each resourceAreaGroups as group (group.area || 'all')}

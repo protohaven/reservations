@@ -1785,6 +1785,36 @@ describe('reservations app', () => {
     });
   });
 
+  it('offers to clear filters when the calendar month is emptied by them', () => {
+    mountApp({ hash: 'calendar', search: '?area=Metal' });
+
+    // No Metal booking falls in the shown month, so the grid is empty and the
+    // prompt sits above it; the area legend stays so another area is a click
+    // away, and Clear filters is one click away too.
+    cy.get('.calendar-filter-empty')
+      .should('contain', 'No reservations in')
+      .and('contain', 'with the current filters');
+    cy.get('button.cal-event').should('not.exist');
+
+    cy.get('.calendar-filter-empty .clear-filters-link').click();
+    cy.get('.area-chip').should('not.exist');
+    cy.get('.calendar-filter-empty').should('not.exist');
+    cy.contains('button.cal-event', 'Ada Lovelace').should('be.visible');
+  });
+
+  it('offers to clear filters when the tools list is emptied by them', () => {
+    // No tool is both in Metal and the first tool, so the list comes up empty.
+    mountApp({ hash: 'resources', search: '?area=Metal&tool=1' });
+
+    cy.get('table tbody').should('contain', 'No tools match the current filters.');
+    cy.get('table tbody .clear-filters-link').should('be.visible').click();
+
+    cy.get('.area-chip').should('not.exist');
+    cy.get('.tool-chip').should('not.exist');
+    cy.get('table tbody tr td:first-child').should('have.length', 4);
+    cy.get('table tbody .clear-filters-link').should('not.exist');
+  });
+
   it('filters reservations by clicking a tool in the Tools tab', () => {
     mountApp({ hash: 'resources' });
 
@@ -2614,9 +2644,39 @@ describe('reservations app', () => {
       .and('contain', 'no Booked reference yet');
   });
 
-  it('shows a queued reservation as waiting for the next Booked sync run', () => {
+  it('counts down the wait until the next Booked sync for a queued reservation', () => {
+    const nextSyncAt = new Date(Date.now() + 20 * 60 * 1000).toISOString();
     mountApp({
       hash: 'list',
+      bookedSync: { enabled: true, pushEnabled: true, intervalSeconds: 1800, nextSyncAt },
+      reservations: () => [
+        reservationFixture({
+          referenceNumber: 'R1',
+          resourceId: 1,
+          startDate: localIso(futureDay(1), 10, 0),
+          endDate: localIso(futureDay(1), 12, 0),
+          bookedSync: {
+            action: 'upsert',
+            attempts: 0,
+            lastError: '',
+            updatedAt: '2026-01-01T10:00:00+00:00'
+          }
+        })
+      ]
+    });
+    openListDay();
+
+    cy.contains('tr.reservation-row', 'Table Saw').find('td').first().click();
+    cy.get('.modal .modal-pending-sync')
+      .should('contain', 'Pending sync')
+      .and('contain', 'queued for sync in 20 minutes');
+    cy.get('.modal .sync-error').should('not.exist');
+  });
+
+  it('says a queued reservation waits for the next run when no schedule is known', () => {
+    mountApp({
+      hash: 'list',
+      bookedSync: { enabled: true, pushEnabled: true, intervalSeconds: 1800 },
       reservations: () => [
         reservationFixture({
           referenceNumber: 'R1',
@@ -2638,7 +2698,6 @@ describe('reservations app', () => {
     cy.get('.modal .modal-pending-sync')
       .should('contain', 'Pending sync')
       .and('contain', 'queued for the next Booked sync run');
-    cy.get('.modal .sync-error').should('not.exist');
   });
 
   it('explains a pending Booked sync with the last failure in the editor', () => {

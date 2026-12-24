@@ -174,11 +174,13 @@ def test_config_reports_booked_sync_state(client, monkeypatch):
     monkeypatch.setattr(auth, "sync_enabled", lambda: True)
     monkeypatch.setattr(auth, "push_enabled", lambda: False)
     monkeypatch.setattr(auth, "sync_interval_seconds", lambda: 900)
+    monkeypatch.setattr(auth, "next_sync_at", lambda: "2026-02-01T10:30:00+00:00")
     data = client.get("/api/config").get_json()
     assert data["bookedSync"] == {
         "enabled": True,
         "pushEnabled": False,
         "intervalSeconds": 900,
+        "nextSyncAt": "2026-02-01T10:30:00+00:00",
     }
 
 
