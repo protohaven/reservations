@@ -1756,6 +1756,33 @@ describe('reservations app', () => {
     cy.contains('button.cal-event', 'Grace Hopper').should('be.visible');
   });
 
+  it('offers to clear the filters when a filtered day has no reservations', () => {
+    mountApp({ hash: 'list' });
+
+    // An empty day without filters just says so.
+    cy.get('.empty-day').should('contain', 'No reservations');
+    cy.get('.empty-day .clear-filters-link').should('not.exist');
+
+    // Tomorrow is booked, but a filter for a tool with no booking there
+    // empties the day; the way out sits right after the message.
+    openListDay(isoKeyForOffset(1));
+    cy.contains('tr.reservation-row', 'Table Saw').should('be.visible');
+    cy.contains('button', 'Filter by tool').click();
+    cy.get('.tool-filter-menu input[value="3"]').check();
+    cy.get('h1').click();
+
+    cy.get('.empty-day').should('contain', 'No reservations');
+    cy.get('.empty-day .clear-filters-link').should('be.visible').click();
+
+    cy.get('.tool-chip').should('not.exist');
+    cy.get('.area-chip').should('not.exist');
+    cy.get('.empty-day').should('not.exist');
+    cy.contains('tr.reservation-row', 'Table Saw').should('be.visible');
+    cy.location('search').should((search) => {
+      expect(new URLSearchParams(search).getAll('tool')).to.deep.equal([]);
+    });
+  });
+
   it('filters reservations by clicking a tool in the Tools tab', () => {
     mountApp({ hash: 'resources' });
 

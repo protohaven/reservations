@@ -244,6 +244,8 @@
       ? ''
       : monthParam(viewYear, viewMonth)
   );
+  // True while the top-level filters narrow what the views show.
+  $: filtersActive = areaFilter.length > 0 || toolFilterIds.length > 0;
 
   // Inline date picker shown under the date input on the reservation form.
   let pickerYear = initialEasternParts.year;
@@ -2584,7 +2586,15 @@
           </div>
         {/if}
         {#if dayClusters.length === 0}
-          <p class="text-muted mb-0 empty-day">No reservations</p>
+          <p class="text-muted mb-0 empty-day">
+            No reservations{#if filtersActive}
+              {' '}<button
+                type="button"
+                class="btn btn-link btn-sm p-0 align-baseline clear-filters-link"
+                on:click={clearFilters}
+              >Clear filters</button>
+            {/if}
+          </p>
         {:else}
           <div class="table-responsive">
             <table class="table table-hover align-middle reservations-table" aria-label={`Reservations for ${fmtDayHeading(listAnchor)}`}>
