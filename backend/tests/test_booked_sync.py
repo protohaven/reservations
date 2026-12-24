@@ -1,6 +1,6 @@
 """Tests for polling reservations from an external Booked API."""
 
-# pylint: disable=unused-argument
+# pylint: disable=unused-argument,protected-access
 
 from datetime import datetime, timedelta, timezone
 
@@ -14,7 +14,11 @@ from backend.resource_cache import cache as resource_cache
 @pytest.fixture(autouse=True)
 def clear_booked_users(monkeypatch):
     """Keep the process-wide Booked user name cache isolated per test."""
-    monkeypatch.setattr(booked_sync, "_user_cache", {"names": {}, "refreshed_at": None})
+    monkeypatch.setattr(
+        booked_sync,
+        "_user_cache",
+        {"names": {}, "ids_by_email": {}, "refreshed_at": None, "loaded": True},
+    )
 
 
 def _booked_payload(**overrides):

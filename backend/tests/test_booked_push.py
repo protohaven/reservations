@@ -118,9 +118,9 @@ def booked_stub(monkeypatch):
         calls["post"].append({"url": url, **kwargs})
         if state["post_fails"]:
             raise RuntimeError("Booked is down")
-        response = {"message": "The reservation was created"}
+        response: dict[str, object] = {"message": "The reservation was created"}
         if state["return_reference"]:
-            pinned = state["remote_reference"]
+            pinned = str(state["remote_reference"] or "")
             if not pinned:
                 minted["n"] += 1
                 pinned = f"BOOKED-{minted['n']}"
