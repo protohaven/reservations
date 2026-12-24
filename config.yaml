@@ -60,10 +60,6 @@ booked:
     jitter_seconds: ${BOOKED_SYNC_JITTER_SECONDS:-120}
     lookback_days: ${BOOKED_SYNC_LOOKBACK_DAYS:-30}
     lookahead_days: ${BOOKED_SYNC_LOOKAHEAD_DAYS:-180}
-  # Link to a reservation in the Booked web UI; {reference} is replaced with
-  # the reservation's Booked reference number. Derived from booked/sync/base_url
-  # when unset; one of the two must be set for links to work at all.
-  reservation_url: ${BOOKED_RESERVATION_URL:-}
 
 reservations:
   business_hours:

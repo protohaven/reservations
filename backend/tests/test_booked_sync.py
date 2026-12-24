@@ -67,15 +67,6 @@ def test_reservation_url_template_derives_web_root_from_sync_base(monkeypatch):
     )
 
 
-def test_reservation_url_template_honours_configured_url(monkeypatch):
-    values = {
-        "booked/reservation_url": "https://example.org/r/{reference}",
-        "booked/sync/base_url": "https://scheduler.example.org/Web/Services/",
-    }
-    monkeypatch.setattr(booked_sync, "get_config", _fake_config(values))
-    assert booked_sync.reservation_url_template() == "https://example.org/r/{reference}"
-
-
 def test_reservation_url_template_requires_a_configured_web_root(monkeypatch):
     monkeypatch.setattr(booked_sync, "get_config", _fake_config({}))
     with pytest.raises(RuntimeError):

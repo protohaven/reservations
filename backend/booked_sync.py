@@ -58,22 +58,16 @@ def reservation_url_template() -> str:
     """Return the Booked web UI link template for a reservation reference.
 
     ``{reference}`` is replaced with the reservation's Booked reference number
-    so the app can link to a synced reservation. Deployments hosting the web UI
-    apart from the REST API can set ``booked/reservation_url``; otherwise the
-    web root is read off ``booked/sync/base_url`` (``…/Web/Services/`` shares
-    its host with the UI). One of the two has to be configured; there is no
-    built-in scheduler to fall back on.
+    so the app can link to a synced reservation. The web root is read off
+    ``booked/sync/base_url`` (``…/Web/Services/`` shares its host with the
+    UI); a base URL that is not under ``/Web/`` gives no web root to link to.
     """
-    configured = str(get_config("booked/reservation_url") or "").strip()
-    if configured:
-        return configured
     base = sync_base_url()
     marker = "/web/"
     index = base.lower().find(marker)
     if index <= 0:
         raise RuntimeError(
-            "Booked reservation links need booked/reservation_url or a "
-            "booked/sync/base_url under a /Web/ path"
+            "Booked reservation links need a booked/sync/base_url under a /Web/ path"
         )
     return f"{base[:index]}/Web/reservation/?referenceNumber={{reference}}"
 

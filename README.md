@@ -332,12 +332,12 @@ A link to the legacy scheduler (`https://reserve.protohaven.org`) sits beside
 Sign out in the app header. Reservations that were mirrored to Booked carry a
 `bookedReference`; editing one shows a "Synced to Booked" link in the modal
 header that opens the matching reservation in Booked (`/Web/reservation/` with
-`?referenceNumber=`). The link is built from `booked/reservation_url`
-(`BOOKED_RESERVATION_URL`), or the web root read off `booked/sync/base_url`
-(`…/Web/Services/` shares its host with the UI) when that is unset;
-`{reference}` is replaced with the remote reference number. One of the two has
-to be configured: with neither, `/api/config` reports no `bookedReservationUrl`
-and the modal names the Booked reference without linking it.
+`?referenceNumber=`). The link is built from the web root read off
+`booked/sync/base_url` (`…/Web/Services/` shares its host with the UI), and
+`{reference}` is replaced with the remote reference number. A base URL outside
+a `/Web/` path gives no web root: `/api/config` then reports no
+`bookedReservationUrl` and the modal names the Booked reference without linking
+it.
 
 Bookings without a `bookedReference` instead show "Pending sync" in the same
 spot, followed by what is holding them up: Booked sync or pushing is switched
