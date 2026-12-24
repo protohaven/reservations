@@ -46,6 +46,34 @@ def _booked_payload(**overrides):
     return payload
 
 
+def _fake_config(values):
+    return lambda path, default=None: values.get(path, default)
+
+
+def test_reservation_url_template_derives_web_root_from_sync_base(monkeypatch):
+    values = {"booked/sync/base_url": "https://scheduler.example.org/Web/Services/"}
+    monkeypatch.setattr(booked_sync, "get_config", _fake_config(values))
+    assert booked_sync.reservation_url_template() == (
+        "https://scheduler.example.org/Web/reservation/?referenceNumber={reference}"
+    )
+
+
+def test_reservation_url_template_honours_configured_url(monkeypatch):
+    values = {
+        "booked/reservation_url": "https://example.org/r/{reference}",
+        "booked/sync/base_url": "https://scheduler.example.org/Web/Services/",
+    }
+    monkeypatch.setattr(booked_sync, "get_config", _fake_config(values))
+    assert booked_sync.reservation_url_template() == "https://example.org/r/{reference}"
+
+
+def test_reservation_url_template_falls_back_to_protohaven(monkeypatch):
+    monkeypatch.setattr(booked_sync, "get_config", _fake_config({}))
+    assert booked_sync.reservation_url_template() == (
+        "https://reserve.protohaven.org/Web/reservation/?referenceNumber={reference}"
+    )
+
+
 def test_normalize_reservation_uses_booked_snapshot(client):
     record = booked_sync.normalize_reservation(_booked_payload())
     assert record["referenceNumber"] == "BOOKED-1"

@@ -168,3 +168,16 @@ def test_root_still_renders_dev_login_when_dev_mode(client):
 def test_config_exposes_tools_table_link(client):
     data = client.get("/api/config").get_json()
     assert data["resourceAdminUrl"] == "https://airtable.com/"
+
+
+def test_config_exposes_booked_reservation_link(client, monkeypatch):
+    monkeypatch.setattr(
+        auth,
+        "reservation_url_template",
+        lambda: "https://booked.example.org/Web/reservation/?referenceNumber={reference}",
+    )
+    data = client.get("/api/config").get_json()
+    assert (
+        data["bookedReservationUrl"]
+        == "https://booked.example.org/Web/reservation/?referenceNumber={reference}"
+    )

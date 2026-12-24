@@ -111,35 +111,67 @@
   // A booking can be several records (one per tool) from the same user at the
   // same start/end time; editing any of them edits the whole group.
   let editingRefs = [];
+  // Booked references of the edited records, in group order, so the editor can
+  // link out to the remote reservations that were synced.
+  let editingBookedLinks = [];
   let toolFilter = '';
 
   let resources = [];
-  let resourceSort = 'name';
-  let resourceSortDir = 'asc';
   // Reservations are fetched per month/list window, so flag the fetch and the
   // recompute it triggers instead of leaving the calendar silently stale.
   let reservationsLoading = false;
   let reservationsRequestId = 0;
   let areas = [];
   let reservations = [];
-  // Top-level filters live in the URL query string so a reload, or a shared
-  // link, restores them.
+  // Tools tab sort columns, accepted in the `sort` query parameter.
+  const RESOURCE_SORT_COLUMNS = ['name', 'area', 'next', 'state'];
+  const DEFAULT_RESOURCE_SORT = 'name:asc';
+
+  function parseSortChoice(value) {
+    const [column, dir] = String(value || '').split(':');
+    if (!RESOURCE_SORT_COLUMNS.includes(column)) return { column: 'name', dir: 'asc' };
+    return { column, dir: dir === 'desc' ? 'desc' : 'asc' };
+  }
+
+  // `month=YYYY-MM` names the calendar month; the current month is implied.
+  function parseMonthParam(value) {
+    const match = /^(\d{4})-(\d{2})$/.exec(String(value || '').trim());
+    if (!match) return null;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    if (month < 1 || month > 12) return null;
+    return { year, month: month - 1 };
+  }
+
+  function monthParam(year, month) {
+    return `${year}-${String(month + 1).padStart(2, '0')}`;
+  }
+
+  // Top-level filters, the Tools tab sort and the calendar month live in the
+  // URL query string so a reload, or a shared link, restores them.
   function filtersFromUrl() {
-    if (typeof window === 'undefined') return { areas: [], tools: [] };
+    if (typeof window === 'undefined') return { areas: [], tools: [], sort: '', month: '' };
     const params = new URLSearchParams(window.location.search);
     return {
       areas: params.getAll('area'),
-      tools: params.getAll('tool')
+      tools: params.getAll('tool'),
+      sort: params.get('sort') || '',
+      month: params.get('month') || ''
     };
   }
 
-  function persistFiltersToUrl(filterAreas, filterTools) {
+  function persistFiltersToUrl(filterAreas, filterTools, sort, month) {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     params.delete('area');
     params.delete('tool');
+    params.delete('sort');
+    params.delete('month');
     for (const area of filterAreas) params.append('area', area);
     for (const id of filterTools) params.append('tool', id);
+    // The default order is implied, so it stays out of a shared link.
+    if (sort && sort !== DEFAULT_RESOURCE_SORT) params.set('sort', sort);
+    if (month) params.set('month', month);
     const query = params.toString();
     const next = `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`;
     const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -147,12 +179,15 @@
   }
 
   const initialFilters = filtersFromUrl();
+  const initialSort = parseSortChoice(initialFilters.sort);
   // Global area filter: empty means every area is shown.
   let areaFilter = initialFilters.areas;
   let areaMenuOpen = false;
   // Global tool filter: empty means reservations for every tool are shown.
   let toolFilterIds = initialFilters.tools;
   let toolMenuOpen = false;
+  let resourceSort = initialSort.column;
+  let resourceSortDir = initialSort.dir;
   let limitSummary = null;
   let limitsOpen = false;
   // Group/role label shown under the signed-in email, derived from the OIDC
@@ -188,8 +223,6 @@
   let listRange = { start: '', end: '' };
   // True while the pointer is dragging across the day scrubber.
   let scrubbing = false;
-  // Keep the URL in sync whenever the top-level filters change.
-  $: persistFiltersToUrl(areaFilter, toolFilterIds);
 
   // The Tools tab looks further ahead than the calendar month so the next
   // booking for each tool is visible.
@@ -198,8 +231,19 @@
   let nextReservationsRequestId = 0;
 
   const initialEasternParts = zonedParts(new Date());
-  let viewYear = initialEasternParts.year;
-  let viewMonth = initialEasternParts.month - 1;
+  const initialMonth = parseMonthParam(initialFilters.month);
+  let viewYear = initialMonth ? initialMonth.year : initialEasternParts.year;
+  let viewMonth = initialMonth ? initialMonth.month : initialEasternParts.month - 1;
+  // Keep the URL in sync whenever the top-level filters, Tools sort or shown
+  // calendar month change. The current month stays out of the query string.
+  $: persistFiltersToUrl(
+    areaFilter,
+    toolFilterIds,
+    `${resourceSort}:${resourceSortDir}`,
+    viewYear === initialEasternParts.year && viewMonth === initialEasternParts.month - 1
+      ? ''
+      : monthParam(viewYear, viewMonth)
+  );
 
   // Inline date picker shown under the date input on the reservation form.
   let pickerYear = initialEasternParts.year;
@@ -727,9 +771,9 @@
   }
 
   function applySortChoice(event) {
-    const [column, dir] = String(event.currentTarget.value || '').split(':');
-    resourceSort = column || 'name';
-    resourceSortDir = dir === 'desc' ? 'desc' : 'asc';
+    const { column, dir } = parseSortChoice(event.currentTarget.value);
+    resourceSort = column;
+    resourceSortDir = dir;
   }
 
   function groupResourcesByArea(items) {
@@ -1493,15 +1537,29 @@
 
   const TABS = ['calendar', 'list', 'resources'];
 
+  // The Reservations list carries the day it is showing in its anchor
+  // (`#list/2026-02-14`), so a refresh or a shared link lands on that day.
   function hashTab() {
     if (typeof window === 'undefined') return '';
-    return window.location.hash.replace('#', '');
+    return window.location.hash.replace('#', '').split('/')[0];
+  }
+
+  function hashListDay() {
+    if (typeof window === 'undefined') return '';
+    const [, day] = window.location.hash.replace('#', '').split('/');
+    return /^\d{4}-\d{2}-\d{2}$/.test(day || '') ? day : '';
+  }
+
+  function tabHash(nextTab) {
+    return nextTab === 'list' ? `list/${listAnchor}` : nextTab;
   }
 
   function setHashTab(nextTab) {
-    if (typeof window === 'undefined' || hashTab() === nextTab) return;
+    if (typeof window === 'undefined') return;
+    const next = tabHash(nextTab);
+    if (window.location.hash.replace('#', '') === next) return;
     // Pushing a hash entry keeps back/forward navigation between tabs working.
-    window.location.hash = nextTab;
+    window.location.hash = next;
   }
 
   function setTab(nextTab) {
@@ -1518,7 +1576,14 @@
   function syncTabFromHash() {
     const requested = hashTab();
     const next = TABS.includes(requested) ? requested : 'calendar';
-    if (next === tab && requested === next) return;
+    const requestedDay = next === 'list' ? hashListDay() : '';
+    const dayChanged = Boolean(requestedDay) && requestedDay !== listAnchor;
+    if (dayChanged) {
+      listAnchor = requestedDay;
+      ensureScrubWindow();
+      listFocusRef = '';
+    }
+    if (next === tab && requested === next && !dayChanged) return;
     const previous = tab;
     tab = next;
     if (hashTab() !== next) {
@@ -1529,10 +1594,32 @@
         `${window.location.pathname}${window.location.search}#${next}`
       );
     }
+    if (dayChanged && next === 'list') {
+      // A hand-edited or pasted anchor moved the day; make sure its
+      // reservations are in hand.
+      if (me) loadReservations();
+      return;
+    }
     if (me && (previous === 'list') !== (next === 'list')) {
       loadReservations();
     }
   }
+
+  // Keep the viewed day in the anchor whenever the list is on screen. The day
+  // changes far more often than the tab (scrubbing, Prev/Next), so replace the
+  // entry instead of pushing one per day onto the back button.
+  function persistListDayToUrl(activeTab, day) {
+    if (typeof window === 'undefined' || activeTab !== 'list' || !day) return;
+    const hash = `#${tabHash('list')}`;
+    if (window.location.hash === hash) return;
+    window.history.replaceState(
+      null,
+      '',
+      `${window.location.pathname}${window.location.search}${hash}`
+    );
+  }
+
+  $: persistListDayToUrl(tab, listAnchor);
 
   async function loadMe() {
     try {
@@ -1672,6 +1759,7 @@
 
   function openNewReservation(dateKey) {
     editingRefs = [];
+    editingBookedLinks = [];
     lightbox = null;
     form = defaultForm();
     if (dateKey) {
@@ -1692,6 +1780,7 @@
     showFormModal = false;
     lightbox = null;
     editingRefs = [];
+    editingBookedLinks = [];
     form = defaultForm();
     pickerRangeAnchor = '';
     toolFilter = '';
@@ -1712,6 +1801,20 @@
 
   function jumpToToday() {
     applyListAnchor(isoDate(new Date()), { reload: true });
+  }
+
+  // Deep link to the same reservation in the legacy Booked scheduler. The
+  // server passes the template (derived from the sync config) so deployments
+  // can point elsewhere; replacing `{reference}` fills in the remote booking.
+  const DEFAULT_BOOKED_RESERVATION_URL =
+    'https://reserve.protohaven.org/Web/reservation/?referenceNumber={reference}';
+
+  function bookedReservationUrl(reference) {
+    const ref = String(reference || '').trim();
+    if (!ref) return '';
+    const template =
+      String(config?.bookedReservationUrl || '').trim() || DEFAULT_BOOKED_RESERVATION_URL;
+    return template.replace('{reference}', encodeURIComponent(ref));
   }
 
   // Tool maintenance history links come from Airtable; only follow absolute
@@ -1832,6 +1935,15 @@
       areaFilter = [name];
       toolFilterIds = [];
     }
+  }
+
+  // Clicking the Area cell in the Tools tab applies that area as the top-level
+  // filter (replacing any tool filter), without leaving the tab.
+  function filterByArea(area) {
+    const name = String(area || '').trim();
+    if (!name) return;
+    areaFilter = [name];
+    toolFilterIds = [];
   }
 
   // Clicking an area section header in the Tools tab applies that area as the
@@ -1977,6 +2089,7 @@
         ? 'Reservation updated'
         : `Reservation created (${data.reservations.length} resource(s))`;
       editingRefs = [];
+      editingBookedLinks = [];
       lightbox = null;
       form = defaultForm();
       pickerRangeAnchor = '';
@@ -2012,6 +2125,7 @@
       error = e.message;
     }
     editingRefs = [];
+    editingBookedLinks = [];
     lightbox = null;
     form = defaultForm();
     toolFilter = '';
@@ -2038,6 +2152,12 @@
     const group = reservationsForEdit(reservation);
     const primary = group[0] || reservation;
     editingRefs = group.map((r) => r.referenceNumber).filter(Boolean);
+    editingBookedLinks = group
+      .map((r) => ({
+        reference: String(r.bookedReference || '').trim(),
+        label: displayResourceName(r.resource) || 'Reservation'
+      }))
+      .filter((link) => link.reference);
     const startDate = isoDate(new Date(primary.startDate));
     const endDate = isoDate(new Date(primary.endDate));
     pickerRangeAnchor = '';
@@ -2511,7 +2631,24 @@
         <div class="modal-dialog modal-dialog-scrollable modal-lg">
           <div class="modal-content">
             <div class="modal-header">
-              <h2 class="modal-title h4" id="reservation-modal-title">{editing ? 'Edit reservation' : 'New reservation'}</h2>
+              <div>
+                <h2 class="modal-title h4" id="reservation-modal-title">{editing ? 'Edit reservation' : 'New reservation'}</h2>
+                {#if editing && editingBookedLinks.length}
+                  <p class="modal-booked-links small text-muted mb-0">
+                    Synced to Booked:
+                    {#each editingBookedLinks as link, index (link.reference)}
+                      {#if index}<span class="meta-sep">•</span>{/if}
+                      <a
+                        class="booked-link"
+                        href={bookedReservationUrl(link.reference)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={`Open the ${link.label} reservation in the Booked scheduler`}
+                      >{link.label} ↗</a>
+                    {/each}
+                  </p>
+                {/if}
+              </div>
               <button type="button" class="btn-close" aria-label="Close" on:click={closeFormModal}></button>
             </div>
             <div class="modal-body">
@@ -2911,7 +3048,18 @@
                         on:click={() => showToolReservations(r)}
                       >{r.name}</button>
                     </td>
-                    {#if !groupedByArea}<td>{r.area || ''}</td>{/if}
+                    {#if !groupedByArea}
+                      <td>
+                        {#if r.area}
+                          <button
+                            type="button"
+                            class="area-filter-link area-cell-filter"
+                            title={`Filter by ${r.area}`}
+                            on:click={() => filterByArea(r.area)}
+                          >{r.area}</button>
+                        {/if}
+                      </td>
+                    {/if}
                     <td>
                       {#if next}
                         <button
@@ -2961,6 +3109,8 @@
 
 <style>
   .resource-sort { width: 12.5rem; }
+  .modal-booked-links { margin-top: 0.15rem; }
+  .modal-booked-links .booked-link { white-space: nowrap; }
   .header-user { line-height: 1.4; }
   .user-group { font-weight: 600; }
   .meta-sep { margin: 0 0.25rem; }
@@ -3399,7 +3549,7 @@
   }
   .header-logo {
     display: block;
-    height: 2.75rem;
+    height: 3.75rem;
     width: auto;
     max-width: 100%;
   }
