@@ -74,25 +74,58 @@ class _FakeResponse:
             raise RuntimeError(f"HTTP {self.status_code}")
 
 
+BOOKED_USERS = [
+    {
+        "id": 42,
+        "firstName": "Ada",
+        "lastName": "Lovelace",
+        "emailAddress": "member@example.org",
+    }
+]
+
+
 @pytest.fixture()
 def booked_stub(monkeypatch):
     """Point the outbound mirror at a fake Booked API and record its calls."""
     calls: dict[str, list[dict[str, object]]] = {"post": [], "delete": []}
-    state: dict[str, object] = {"remote_reference": None, "post_fails": False}
+    state: dict[str, object] = {
+        # Booked assigns its own (random hex) reference, never ours. Pinning
+        # ``remote_reference`` forces one; otherwise each create gets a fresh
+        # one, the way Booked behaves.
+        "remote_reference": None,
+        "return_reference": True,
+        "post_fails": False,
+        "users": list(BOOKED_USERS),
+        "reservations": [],
+    }
+    minted = {"n": 0}
 
     monkeypatch.setattr(booked_sync, "sync_enabled", lambda: True)
     monkeypatch.setattr(booked_sync, "sync_base_url", lambda: BOOKED_BASE)
+    monkeypatch.setattr(
+        booked_sync,
+        "_user_cache",
+        {"names": {}, "ids_by_email": {}, "refreshed_at": None, "loaded": False},
+    )
+    monkeypatch.setattr(booked_sync, "fetch_booked_users", lambda: state["users"])
+    monkeypatch.setattr(
+        booked_sync,
+        "fetch_booked_reservations",
+        lambda _start, _end: state["reservations"],
+    )
 
     def fake_post(url, **kwargs):
         calls["post"].append({"url": url, **kwargs})
         if state["post_fails"]:
             raise RuntimeError("Booked is down")
-        remote = state["remote_reference"]
-        payload = kwargs.get("json") or {}
-        return _FakeResponse(
-            200,
-            {"referenceNumber": remote or payload.get("referenceNumber")},
-        )
+        response: dict[str, object] = {"message": "The reservation was created"}
+        if state["return_reference"]:
+            pinned = str(state["remote_reference"] or "")
+            if not pinned:
+                minted["n"] += 1
+                pinned = f"BOOKED-{minted['n']}"
+            response["referenceNumber"] = pinned
+        return _FakeResponse(200, response)
 
     def fake_delete(url, **kwargs):
         calls["delete"].append({"url": url, **kwargs})
@@ -121,7 +154,10 @@ def test_local_creation_is_pushed_to_booked(client, booked_stub):
     payload = sent["json"]
     assert payload["referenceNumber"] == created["referenceNumber"]
     assert payload["resourceId"] == resource["resourceId"]
-    assert payload["userId"] == created["userId"]
+    # Booked only understands its own user ids: the owner is resolved by email
+    # rather than passing our local (OIDC) user id through.
+    assert payload["userId"] == 42
+    assert created["userId"] != 42
     assert payload["userEmail"] == "member@example.org"
     assert payload["userName"] == "Ada Lovelace"
     assert payload["startDateTime"] == created["startDate"]
@@ -166,6 +202,12 @@ def test_local_edit_replaces_the_booked_reservation(client, booked_stub):
     ).get_json()["reservations"]
     first = created[0]
     second = created[1]
+    # Booked gave each tool of the booking its own reference.
+    first_remote = get_reservation_by_ref(first["referenceNumber"])["bookedReference"]
+    second_remote = get_reservation_by_ref(second["referenceNumber"])["bookedReference"]
+    assert first_remote != first["referenceNumber"]
+    assert second_remote != second["referenceNumber"]
+    assert first_remote != second_remote
     calls["post"].clear()
     calls["delete"].clear()
 
@@ -180,9 +222,13 @@ def test_local_edit_replaces_the_booked_reservation(client, booked_stub):
     )
     assert resp.status_code == 200
 
-    # The tool dropped from the booking is removed remotely; the surviving one
-    # is replaced with its new time.
-    assert f"{BOOKED_BASE}Reservations/{second['referenceNumber']}" in [
+    # The tool dropped from the booking is removed remotely (by the reference
+    # Booked assigned it, not by ours); the survivor is replaced with its new
+    # time.
+    assert f"{BOOKED_BASE}Reservations/{second_remote}" in [
+        call["url"] for call in calls["delete"]
+    ]
+    assert f"{BOOKED_BASE}Reservations/{first_remote}" in [
         call["url"] for call in calls["delete"]
     ]
     assert [call["json"]["startDateTime"] for call in calls["post"]] == [
@@ -249,11 +295,12 @@ def test_sync_retries_queued_changes(client, booked_stub, monkeypatch):
     monkeypatch.setattr(
         booked_sync, "fetch_booked_reservations", lambda _start, _end: []
     )
+    state["remote_reference"] = "BOOKED-88"
     result = booked_sync.sync_reservations(now=start)
     assert result["pushed"] == 1
     assert list_booked_changes() == []
     stored = get_reservation_by_ref(created["referenceNumber"])
-    assert stored["bookedReference"] == created["referenceNumber"]
+    assert stored["bookedReference"] == "BOOKED-88"
 
 
 def test_deleting_a_never_pushed_reservation_skips_booked(client, booked_stub):
@@ -298,9 +345,7 @@ def test_pull_uses_booked_reference_instead_of_duplicating(
         "startDate": moved.isoformat(),
         "endDate": (moved + timedelta(hours=1)).isoformat(),
     }
-    monkeypatch.setattr(
-        booked_sync, "fetch_booked_reservations", lambda _start, _end: [payload]
-    )
+    state["reservations"] = [payload]
     # The sync window is centred on the booking's new time so it is imported.
     result = booked_sync.sync_reservations(now=end)
     assert result["upserted"] == 1
@@ -348,3 +393,113 @@ def test_booked_api_requests_are_not_echoed_back(client, booked_stub, monkeypatc
     )
     assert again.status_code == 200
     assert len(list_reservations()) == 1
+
+
+def test_push_keeps_going_when_booked_returns_no_reference(client, booked_stub):
+    """A create Booked never names stays queued instead of faking a link."""
+    _calls, state = booked_stub
+    state["return_reference"] = False
+    _login(client)
+    resource = _resource(client)
+    start, end = _slot()
+
+    created = _book(client, resource, start, end).get_json()["reservations"][0]
+    stored = get_reservation_by_ref(created["referenceNumber"])
+    # Our own R-prefixed reference must never be passed off as Booked's, or
+    # the UI links at a reservation Booked does not have.
+    assert stored["bookedReference"] is None
+    queued = list_booked_changes()
+    assert [entry["reference_number"] for entry in queued] == [
+        created["referenceNumber"]
+    ]
+    assert "no reference" in queued[0]["last_error"]
+
+
+def test_push_adopts_the_booking_booked_already_holds(client, booked_stub):
+    """A booking Booked made earlier is linked, not booked a second time."""
+    calls, state = booked_stub
+    _login(client)
+    resource = _resource(client)
+    start, end = _slot()
+    # Booked already has this booking (e.g. from a push whose reply was lost),
+    # under its own reference.
+    state["reservations"] = [
+        {
+            "referenceNumber": "39AC409E",
+            "resourceId": resource["resourceId"],
+            "userId": 42,
+            "startDate": start.isoformat(),
+            "endDate": end.isoformat(),
+        }
+    ]
+
+    created = _book(client, resource, start, end).get_json()["reservations"][0]
+    assert calls["post"] == []
+    stored = get_reservation_by_ref(created["referenceNumber"])
+    assert stored["bookedReference"] == "39AC409E"
+    assert list_booked_changes() == []
+
+
+def test_push_without_a_booked_account_lets_booked_pick_the_owner(client, booked_stub):
+    """An unknown member is filed under the API user, not under a wrong id."""
+    calls, state = booked_stub
+    state["users"] = []
+    _login(client)
+    resource = _resource(client)
+    start, end = _slot()
+
+    _book(client, resource, start, end, title="Ada Lovelace")
+    sent = calls["post"][0]["json"]
+    assert "userId" not in sent
+    assert sent["userEmail"] == "member@example.org"
+
+
+def test_a_repaired_reservation_is_pushed_from_its_current_record(client, booked_stub):
+    """A link dropped at startup is repaired by really booking it in Booked."""
+    from backend import db as db_module
+
+    calls, _state = booked_stub
+    _login(client)
+    resource = _resource(client)
+    start, end = _slot()
+    with db_module.db() as conn:
+        conn.execute(
+            "INSERT INTO reservations(reference_number, user_id, user_email, "
+            "user_name, user_roles, resource_id, resource_name, resource_area, "
+            "resource_tool_code, resource_custom_attributes, title, description, "
+            "start_time, end_time, created_at, updated_at, source, booked_reference) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "R00052572",
+                "dev:ada",
+                "member@example.org",
+                "Ada Lovelace",
+                "[]",
+                resource["resourceId"],
+                resource["name"],
+                "Metal",
+                "",
+                "[]",
+                "Ada Lovelace",
+                "",
+                start.isoformat(),
+                end.isoformat(),
+                "2026-01-01T00:00:00+00:00",
+                "2026-01-01T00:00:00+00:00",
+                "booked",
+                "R00052572",
+            ),
+        )
+
+    db_module.init_db()
+    booked_sync.flush_outbox()
+
+    assert len(calls["post"]) == 1
+    sent = calls["post"][0]["json"]
+    assert sent["startDateTime"] == start.isoformat()
+    assert sent["title"] == "Ada Lovelace"
+    assert sent["userId"] == 42
+    stored = get_reservation_by_ref("R00052572")
+    assert stored["bookedReference"].startswith("BOOKED-")
+    assert stored["source"] == "local"
+    assert list_booked_changes() == []
