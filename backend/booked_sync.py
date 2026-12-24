@@ -43,9 +43,6 @@ _user_cache: dict[str, Any] = {"names": {}, "refreshed_at": None}
 _next_sync_at: Optional[float] = None
 
 
-DEFAULT_BOOKED_WEB_ROOT = "https://reserve.protohaven.org"
-
-
 def sync_enabled() -> bool:
     """Return whether polling from an external Booked API is configured."""
     return as_bool(get_config("booked/sync/enabled"), default=False) and bool(
@@ -64,7 +61,8 @@ def reservation_url_template() -> str:
     so the app can link to a synced reservation. Deployments hosting the web UI
     apart from the REST API can set ``booked/reservation_url``; otherwise the
     web root is read off ``booked/sync/base_url`` (``…/Web/Services/`` shares
-    its host with the UI) and falls back to the Protohaven scheduler.
+    its host with the UI). One of the two has to be configured; there is no
+    built-in scheduler to fall back on.
     """
     configured = str(get_config("booked/reservation_url") or "").strip()
     if configured:
@@ -72,8 +70,12 @@ def reservation_url_template() -> str:
     base = sync_base_url()
     marker = "/web/"
     index = base.lower().find(marker)
-    root = base[:index] if index > 0 else ""
-    return f"{root or DEFAULT_BOOKED_WEB_ROOT}/Web/reservation/?referenceNumber={{reference}}"
+    if index <= 0:
+        raise RuntimeError(
+            "Booked reservation links need booked/reservation_url or a "
+            "booked/sync/base_url under a /Web/ path"
+        )
+    return f"{base[:index]}/Web/reservation/?referenceNumber={{reference}}"
 
 
 def push_enabled() -> bool:

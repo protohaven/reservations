@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 from functools import wraps
+from typing import Optional
 from urllib.parse import urlencode
 
 import jwt
@@ -148,6 +149,16 @@ def me():
     return jsonify({"user": user, "admin": bool(user and user.get("isAdmin"))})
 
 
+def booked_reservation_url() -> Optional[str]:
+    """Link template for synced reservations, or None when Booked is unconfigured."""
+    try:
+        return reservation_url_template()
+    except RuntimeError:
+        # The modal shows the Booked reference without a link rather than the
+        # whole config request failing on a deployment without Booked.
+        return None
+
+
 @bp.get("/api/config")
 def client_config():
     dev_mode_enabled = dev_mode()
@@ -158,7 +169,7 @@ def client_config():
             "devMode": dev_mode_enabled,
             "loggedIn": bool(session.get("user")),
             "resourceAdminUrl": tools_table_url(),
-            "bookedReservationUrl": reservation_url_template(),
+            "bookedReservationUrl": booked_reservation_url(),
             "bookedSync": {
                 "enabled": sync_enabled(),
                 "pushEnabled": push_enabled(),

@@ -184,6 +184,15 @@ def test_config_reports_booked_sync_state(client, monkeypatch):
     }
 
 
+def test_config_omits_booked_link_when_unconfigured(client, monkeypatch):
+    def unconfigured():
+        raise RuntimeError("no booked/sync/base_url")
+
+    monkeypatch.setattr(auth, "reservation_url_template", unconfigured)
+    data = client.get("/api/config").get_json()
+    assert data["bookedReservationUrl"] is None
+
+
 def test_config_exposes_booked_reservation_link(client, monkeypatch):
     monkeypatch.setattr(
         auth,

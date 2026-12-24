@@ -1826,16 +1826,12 @@
   }
 
   // Deep link to the same reservation in the legacy Booked scheduler. The
-  // server passes the template (derived from the sync config) so deployments
-  // can point elsewhere; replacing `{reference}` fills in the remote booking.
-  const DEFAULT_BOOKED_RESERVATION_URL =
-    'https://reserve.protohaven.org/Web/reservation/?referenceNumber={reference}';
-
+  // server passes the template it derived from its Booked config, and leaves
+  // it empty when Booked is unconfigured: no link then, just the reference.
   function bookedReservationUrl(reference) {
     const ref = String(reference || '').trim();
-    if (!ref) return '';
-    const template =
-      String(config?.bookedReservationUrl || '').trim() || DEFAULT_BOOKED_RESERVATION_URL;
+    const template = String(config?.bookedReservationUrl || '').trim();
+    if (!ref || !template) return '';
     return template.replace('{reference}', encodeURIComponent(ref));
   }
 
@@ -2742,14 +2738,19 @@
                   <p class="modal-booked-links small text-muted mb-0">
                     Synced to Booked:
                     {#each editingBookedLinks as link, index (link.reference)}
+                      {@const bookedHref = bookedReservationUrl(link.reference)}
                       {#if index}<span class="meta-sep">•</span>{/if}
-                      <a
-                        class="booked-link"
-                        href={bookedReservationUrl(link.reference)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title={`Open the ${link.label} reservation in the Booked scheduler`}
-                      >{link.label} ↗</a>
+                      {#if bookedHref}
+                        <a
+                          class="booked-link"
+                          href={bookedHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`Open the ${link.label} reservation in the Booked scheduler`}
+                        >{link.label} ↗</a>
+                      {:else}
+                        <span class="booked-link booked-link-text" title={`Booked reference ${link.reference}`}>{link.label} ({link.reference})</span>
+                      {/if}
                     {/each}
                   </p>
                 {/if}

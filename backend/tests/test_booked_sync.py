@@ -76,11 +76,15 @@ def test_reservation_url_template_honours_configured_url(monkeypatch):
     assert booked_sync.reservation_url_template() == "https://example.org/r/{reference}"
 
 
-def test_reservation_url_template_falls_back_to_protohaven(monkeypatch):
+def test_reservation_url_template_requires_a_configured_web_root(monkeypatch):
     monkeypatch.setattr(booked_sync, "get_config", _fake_config({}))
-    assert booked_sync.reservation_url_template() == (
-        "https://reserve.protohaven.org/Web/reservation/?referenceNumber={reference}"
-    )
+    with pytest.raises(RuntimeError):
+        booked_sync.reservation_url_template()
+    # A base URL that is not under /Web/ cannot tell us where the UI lives.
+    values = {"booked/sync/base_url": "https://scheduler.example.org/api/"}
+    monkeypatch.setattr(booked_sync, "get_config", _fake_config(values))
+    with pytest.raises(RuntimeError):
+        booked_sync.reservation_url_template()
 
 
 def test_normalize_reservation_uses_booked_snapshot(client):

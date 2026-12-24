@@ -383,6 +383,7 @@ function mountApp({
   resources = resourcesFixture,
   areas = areasFixture,
   limits = limitsFixture,
+  bookedReservationUrl = 'https://reserve.protohaven.org/Web/reservation/?referenceNumber={reference}',
   bookedSync = { enabled: true, pushEnabled: true, intervalSeconds: 1800 }
 } = {}) {
   cy.intercept('GET', '**/api/config', {
@@ -392,8 +393,7 @@ function mountApp({
       devMode: true,
       loggedIn,
       resourceAdminUrl: 'https://airtable.com/appTest/tblTools',
-      bookedReservationUrl:
-        'https://reserve.protohaven.org/Web/reservation/?referenceNumber={reference}',
+      bookedReservationUrl,
       bookedSync,
       businessHours: BUSINESS_HOURS
     }
@@ -2642,6 +2642,29 @@ describe('reservations app', () => {
     cy.get('.modal .modal-pending-sync')
       .should('contain', 'Pending sync')
       .and('contain', 'no Booked reference yet');
+  });
+
+  it('names the Booked reference without a link when no link template is configured', () => {
+    mountApp({
+      hash: 'list',
+      bookedReservationUrl: null,
+      reservations: () => [
+        reservationFixture({
+          referenceNumber: 'R1',
+          resourceId: 1,
+          bookedReference: 'BOOKED-71',
+          startDate: localIso(futureDay(1), 10, 0),
+          endDate: localIso(futureDay(1), 12, 0)
+        })
+      ]
+    });
+    openListDay();
+
+    cy.contains('tr.reservation-row', 'Table Saw').find('td').first().click();
+    cy.get('.modal .booked-link-text')
+      .should('be.visible')
+      .and('contain', 'Table Saw (BOOKED-71)');
+    cy.get('.modal a.booked-link').should('not.exist');
   });
 
   it('counts down the wait until the next Booked sync for a queued reservation', () => {
