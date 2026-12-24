@@ -10,18 +10,21 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, unquote, urljoin
 
 import requests
 
 from .config import as_bool, get_config
 from .db import (
+    LOCAL_REFERENCE_PATTERN,
     bump_booked_change_attempts,
     delete_booked_change,
     delete_stale_booked_reservations,
     enqueue_booked_change,
+    get_reservation_by_ref,
     list_booked_changes,
     parse_dt,
     set_booked_reference,
@@ -33,10 +36,17 @@ UTC = timezone.utc
 log = logging.getLogger("booked_sync")
 
 # Booked reservation payloads usually carry only a userId, so the owner's name
-# is looked up from Booked's user list. The map is cached between sync runs;
-# refreshing it is best-effort so a missing permission never breaks the sync.
+# is looked up from Booked's user list. The same directory resolves the Booked
+# user id of a local reservation's owner (by email) when pushing it out. Both
+# maps are cached between sync runs; refreshing them is best-effort so a
+# missing permission never breaks the pull.
 USER_REFRESH_SECONDS = 6 * 60 * 60
-_user_cache: dict[str, Any] = {"names": {}, "refreshed_at": None}
+_user_cache: dict[str, Any] = {
+    "names": {},
+    "ids_by_email": {},
+    "refreshed_at": None,
+    "loaded": False,
+}
 # Epoch seconds of the next scheduled poll, kept by the background scheduler so
 # the app can tell how long a queued change has to wait. None until the
 # scheduler plans a run (or when no scheduler loop is running).
@@ -58,7 +68,10 @@ def reservation_url_template() -> str:
     """Return the Booked web UI link template for a reservation reference.
 
     ``{reference}`` is replaced with the reservation's Booked reference number
-    so the app can link to a synced reservation. The web root is read off
+    so the app can link to a synced reservation. Booked's reservation page
+    reads it from the ``rn`` query parameter (``QueryStringKeys::
+    REFERENCE_NUMBER``); any other parameter name is ignored and Booked shows
+    the reservation form instead of the booking. The web root is read off
     ``booked/sync/base_url`` (``…/Web/Services/`` shares its host with the
     UI); a base URL that is not under ``/Web/`` gives no web root to link to.
     """
@@ -69,7 +82,7 @@ def reservation_url_template() -> str:
         raise RuntimeError(
             "Booked reservation links need a booked/sync/base_url under a /Web/ path"
         )
-    return f"{base[:index]}/Web/reservation/?referenceNumber={{reference}}"
+    return f"{base[:index]}/Web/reservation/?rn={{reference}}"
 
 
 def push_enabled() -> bool:
@@ -185,24 +198,49 @@ def booked_push_payload(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _response_reference(response: Any) -> str:
-    """Pull the Booked reference number out of a create response."""
+    """Pull the Booked reference number out of a create response.
+
+    Booked answers a create with ``{"referenceNumber": …}``, but a wrapper or
+    an older build may nest the reservation, return a list of them, or only
+    point at the new booking through its links. Any of those carry the
+    reference Booked assigned, which is what the UI link needs.
+    """
+    if isinstance(response, list):
+        for item in response:
+            found = _response_reference(item)
+            if found:
+                return found
+        return ""
     if not isinstance(response, dict):
         return ""
     for key in ("referenceNumber", "reference_number"):
         value = response.get(key)
         if value:
             return str(value)
-    for key in ("reservation", "reservations"):
+    for key in ("reservation", "reservations", "data", "result"):
         nested = response.get(key)
-        if isinstance(nested, dict):
+        if isinstance(nested, (dict, list)):
             found = _response_reference(nested)
-        elif isinstance(nested, list) and nested:
-            found = _response_reference(nested[0])
-        else:
-            found = ""
-        if found:
-            return found
+            if found:
+                return found
+    links = response.get("links")
+    if isinstance(links, list):
+        for link in links:
+            href = str(link.get("href") or "") if isinstance(link, dict) else ""
+            match = re.search(r"/Reservations/([^/?#]+)", href) or re.search(
+                r"[?&]rn=([^&#]+)", href
+            )
+            if match:
+                return unquote(match.group(1))
     return ""
+
+
+def _response_snippet(response: Any) -> str:
+    """Short text of a Booked response, for error messages and logs."""
+    try:
+        return json.dumps(response, sort_keys=True)[:200]
+    except (TypeError, ValueError):
+        return str(response)[:200]
 
 
 def push_booked_payload(payload: dict[str, Any]) -> Any:
@@ -222,8 +260,14 @@ def push_booked_payload(payload: dict[str, Any]) -> Any:
     resp.raise_for_status()
     try:
         return resp.json()
-    except ValueError:
-        return None
+    except ValueError as exc:
+        # A redirect to a login page, or a PHP error page, still comes back as
+        # a 2xx. Treat anything that is not Booked's JSON as a failed push
+        # instead of recording a booking Booked never made.
+        body = str(getattr(resp, "text", "") or "").strip()[:200]
+        raise RuntimeError(
+            f"Booked API did not return JSON from {url}: {body!r}"
+        ) from exc
 
 
 def push_reservation(record: dict[str, Any]) -> Any:
@@ -261,15 +305,45 @@ def flush_outbox() -> dict[str, int]:
                 except ValueError:
                     record = {}
                 if not record:
-                    raise RuntimeError("outbox entry has no reservation payload")
+                    # A change queued without a snapshot (the reference repair
+                    # at startup) is pushed from the reservation as it stands.
+                    current = get_reservation_by_ref(reference)
+                    if not current:
+                        raise RuntimeError("outbox entry has no reservation payload")
+                    record = booked_push_payload(current)
+                payload = _push_owner(record, known_remote=bool(booked_reference))
+                if not booked_reference:
+                    # Booked may already hold this booking: the earlier push
+                    # could have succeeded without leaving us its reference.
+                    # Adopt that booking instead of booking the slot twice.
+                    adopted = _find_booked_reference(payload)
+                    if adopted:
+                        set_booked_reference(reference, adopted)
+                        delete_booked_change(reference)
+                        pushed += 1
+                        continue
                 # Editing a pushed booking replaces its remote copy: Booked's
                 # REST API cannot update a reservation in place.
                 if booked_reference:
                     delete_booked_reservation(booked_reference)
-                response = push_booked_payload(record)
-                remote_reference = (
-                    _response_reference(response) or booked_reference or reference
-                )
+                response = push_booked_payload(payload)
+                if isinstance(response, dict) and response.get("isPendingApproval"):
+                    # Booked hides pending bookings from its calendar until an
+                    # admin approves them, which looks like a missing booking.
+                    log.warning(
+                        "Booked is holding reservation %s for approval", reference
+                    )
+                remote_reference = _response_reference(response)
+                if not remote_reference:
+                    # Booked accepted the POST but did not name the booking it
+                    # made. Look it up rather than mistaking our own reference
+                    # for a Booked one (which made the UI link to nothing).
+                    remote_reference = _find_booked_reference(payload)
+                if not remote_reference:
+                    raise RuntimeError(
+                        "Booked created the reservation but returned no reference "
+                        f"number: {_response_snippet(response)}"
+                    )
                 set_booked_reference(reference, remote_reference)
             delete_booked_change(reference)
             pushed += 1
@@ -366,33 +440,139 @@ def _display_name(user: dict[str, Any]) -> str:
     return ""
 
 
+def _user_email(user: dict[str, Any]) -> str:
+    """Email address of a Booked user record, lower-cased for matching."""
+    for key in ("emailAddress", "email"):
+        value = str(user.get(key) or "").strip()
+        if value:
+            return value.lower()
+    return ""
+
+
 def refresh_user_names(force: bool = False) -> dict[str, str]:
-    """Refresh the Booked user id -> name map, keeping stale names on failure."""
+    """Refresh the Booked user maps, keeping stale values on failure.
+
+    Two views of the same ``Users/`` read: the id -> display name map used
+    when importing reservations, and the email -> id map needed to file a
+    booking pushed from here under the member's own Booked account.
+    """
     now = datetime.now(UTC)
-    refreshed_at = _user_cache["refreshed_at"]
+    refreshed_at = _user_cache.get("refreshed_at")
     if (
         not force
-        and _user_cache["names"]
+        and _user_cache.get("names")
         and refreshed_at
         and (now - refreshed_at).total_seconds() < USER_REFRESH_SECONDS
     ):
-        return _user_cache["names"]
+        return _user_cache.get("names") or {}
     try:
         users = fetch_booked_users()
     except Exception as exc:  # pylint: disable=broad-except
         log.warning("Could not refresh Booked user names: %s", exc)
-        return _user_cache["names"]
+        return _user_cache.get("names") or {}
     names: dict[str, str] = {}
+    ids_by_email: dict[str, str] = {}
     for user in users:
         if not isinstance(user, dict):
             continue
         user_id = str(user.get("id") or user.get("userId") or "").strip()
+        if not user_id:
+            continue
         name = _display_name(user)
-        if user_id and name:
+        if name:
             names[user_id] = name
+        email = _user_email(user)
+        if email:
+            ids_by_email[email] = user_id
     _user_cache["names"] = names
+    _user_cache["ids_by_email"] = ids_by_email
+    _user_cache["loaded"] = True
     _user_cache["refreshed_at"] = now
     return names
+
+
+def _push_owner(payload: dict[str, Any], *, known_remote: bool) -> dict[str, Any]:
+    """Rewrite a push payload's ``userId`` into Booked's own user id space.
+
+    Our local user ids are OIDC subjects (a Neon account id or ``dev:...``),
+    not Booked user ids. Booked reads ``userId`` with ``intval()`` and refuses
+    the reservation outright when that comes back empty
+    (``InvalidReservationData``), so a booking pushed from here never appeared
+    in Booked at all. Match the owner's email against Booked's user list
+    instead; when the member has no Booked account, drop the field so Booked
+    files the booking under the API user rather than rejecting it or blaming
+    some other member's id.
+    """
+    out = dict(payload)
+    email = str(out.get("userEmail") or "").strip()
+    if email:
+        refresh_user_names()
+        ids = _user_cache.get("ids_by_email") or {}
+        if not ids and not _user_cache.get("loaded"):
+            raise RuntimeError(
+                "Could not read Booked's user list to match "
+                f"{email} to a Booked account"
+            )
+        booked_id = ids.get(email.lower())
+        if booked_id:
+            out["userId"] = int(booked_id)
+            return out
+        out.pop("userId", None)
+        log.warning(
+            "No Booked user matches %s; booking %s under the API user",
+            email,
+            out.get("referenceNumber") or "reservation",
+        )
+        return out
+    raw_id = str(out.get("userId") or "").strip()
+    if known_remote and raw_id.isdigit() and int(raw_id) > 0:
+        # The owner came from Booked in the first place (an imported booking),
+        # so the id is already one Booked understands.
+        return out
+    out.pop("userId", None)
+    return out
+
+
+def _is_local_reference(reference: str) -> bool:
+    """Whether ``reference`` is one of the ids this service generates itself."""
+    return bool(re.fullmatch(LOCAL_REFERENCE_PATTERN, str(reference or "").strip()))
+
+
+def _find_booked_reference(payload: dict[str, Any]) -> str:
+    """Reference of an already-created Booked booking at this resource and time.
+
+    Used to recover when Booked created a reservation but its response did not
+    carry the reference, and to avoid booking the same slot twice after a lost
+    link. Matching is on resource plus exact start/end, of which Booked will
+    never hold two.
+    """
+    start = parse_dt(payload.get("startDateTime"))
+    end = parse_dt(payload.get("endDateTime"))
+    resource_id = payload.get("resourceId")
+    if not start or not end or resource_id in (None, ""):
+        return ""
+    try:
+        items = fetch_booked_reservations(
+            start - timedelta(minutes=1), end + timedelta(minutes=1)
+        )
+    except Exception as exc:  # pylint: disable=broad-except
+        log.warning("Could not look up a booking in Booked: %s", exc)
+        return ""
+    for item in items:
+        if str(item.get("resourceId")) != str(resource_id):
+            continue
+        item_start = parse_dt(item.get("startDate") or item.get("startDateTime"))
+        item_end = parse_dt(item.get("endDate") or item.get("endDateTime"))
+        if not item_start or not item_end:
+            continue
+        if abs((item_start - start).total_seconds()) > 60:
+            continue
+        if abs((item_end - end).total_seconds()) > 60:
+            continue
+        reference = str(item.get("referenceNumber") or "").strip()
+        if reference and not _is_local_reference(reference):
+            return reference
+    return ""
 
 
 def _attr_value(attrs: Any, attr_id: int) -> str:

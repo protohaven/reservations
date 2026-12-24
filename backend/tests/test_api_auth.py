@@ -197,10 +197,10 @@ def test_config_exposes_booked_reservation_link(client, monkeypatch):
     monkeypatch.setattr(
         auth,
         "reservation_url_template",
-        lambda: "https://booked.example.org/Web/reservation/?referenceNumber={reference}",
+        lambda: "https://booked.example.org/Web/reservation/?rn={reference}",
     )
     data = client.get("/api/config").get_json()
     assert (
         data["bookedReservationUrl"]
-        == "https://booked.example.org/Web/reservation/?referenceNumber={reference}"
+        == "https://booked.example.org/Web/reservation/?rn={reference}"
     )

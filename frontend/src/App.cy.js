@@ -383,7 +383,7 @@ function mountApp({
   resources = resourcesFixture,
   areas = areasFixture,
   limits = limitsFixture,
-  bookedReservationUrl = 'https://reserve.protohaven.org/Web/reservation/?referenceNumber={reference}',
+  bookedReservationUrl = 'https://reserve.protohaven.org/Web/reservation/?rn={reference}',
   bookedSync = { enabled: true, pushEnabled: true, intervalSeconds: 1800 }
 } = {}) {
   cy.intercept('GET', '**/api/config', {
@@ -2626,8 +2626,8 @@ describe('reservations app', () => {
       .then(($links) => {
         const hrefs = [...$links].map((link) => link.getAttribute('href'));
         expect(hrefs).to.deep.equal([
-          'https://reserve.protohaven.org/Web/reservation/?referenceNumber=BOOKED-71',
-          'https://reserve.protohaven.org/Web/reservation/?referenceNumber=BOOKED-72'
+          'https://reserve.protohaven.org/Web/reservation/?rn=BOOKED-71',
+          'https://reserve.protohaven.org/Web/reservation/?rn=BOOKED-72'
         ]);
         expect($links[0].getAttribute('target')).to.equal('_blank');
         expect($links[0].textContent).to.contain('Table Saw');

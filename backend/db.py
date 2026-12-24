@@ -98,6 +98,11 @@ def db() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+# References this service generates look like R00052572; Booked issues its own
+# (a random hex id), so an R-prefixed reference is never a Booked one.
+LOCAL_REFERENCE_PATTERN = r"R[0-9]+"
+LOCAL_REFERENCE_GLOB = "R[0-9]*"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS reservations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -158,16 +163,50 @@ def init_db() -> None:
         if "booked_reference" not in columns:
             conn.execute("ALTER TABLE reservations ADD COLUMN booked_reference TEXT")
         # Imported rows predate the column; their Booked reference is their own.
+        # References this service generates itself (R00052572) are never Booked
+        # references, so a local row must not be stamped with one.
         conn.execute(
             "UPDATE reservations SET booked_reference = reference_number "
-            "WHERE source = 'booked' AND (booked_reference IS NULL OR booked_reference = '')"
+            "WHERE source = 'booked' "
+            "AND (booked_reference IS NULL OR booked_reference = '') "
+            f"AND reference_number NOT GLOB '{LOCAL_REFERENCE_GLOB}'"
         )
+        # Rows carrying one of our own references as a Booked one, or marked as
+        # having come from Booked while holding such a reference, are local
+        # bookings that never really reached Booked.
+        repaired = [
+            str(row["reference_number"])
+            for row in conn.execute(
+                "SELECT reference_number FROM reservations "
+                f"WHERE reference_number GLOB '{LOCAL_REFERENCE_GLOB}' "
+                "AND (source = 'booked' OR booked_reference = reference_number)"
+            ).fetchall()
+        ]
+        if repaired:
+            placeholders = ",".join("?" for _ in repaired)
+            # Those links pointed at reservations that do not exist in Booked,
+            # so the booking is local again and has to be pushed for real.
+            conn.execute(
+                "UPDATE reservations SET booked_reference = NULL, source = 'local', "
+                f"updated_at = ? WHERE reference_number IN ({placeholders})",
+                [now_iso(), *repaired],
+            )
         outbox_columns = {
             row["name"]
             for row in conn.execute("PRAGMA table_info(booked_sync_outbox)").fetchall()
         }
         if "last_error" not in outbox_columns:
             conn.execute("ALTER TABLE booked_sync_outbox ADD COLUMN last_error TEXT")
+    if repaired:
+        _requeue_booked_references(repaired)
+
+
+def _requeue_booked_references(references: list[str]) -> None:
+    """Queue reservations whose bogus Booked link was just dropped for a push."""
+    for reference in references:
+        # Queued without a payload: the push builds it from the reservation, so
+        # this module never has to know how a Booked payload is shaped.
+        enqueue_booked_change(reference, "upsert")
 
 
 def _snapshot_resource(row: sqlite3.Row) -> dict[str, Any]:
@@ -537,7 +576,9 @@ def update_reservation_group(
                     end_iso,
                     ts,
                     ts,
-                    owner["source"] if "source" in owner.keys() else "local",
+                    # A tool added while editing has not reached Booked yet,
+                    # so it is a local reservation until the push succeeds.
+                    "local",
                 ),
             )
             updated_refs.append(ref)

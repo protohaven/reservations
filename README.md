@@ -328,11 +328,29 @@ The reference number Booked assigns is stored on the reservation
 duplicated when Booked returns it on the next poll. Requests arriving through
 the Booked-compatible `/Reservations/` endpoints are never pushed back out.
 
+Booked issues its own reservation references (a random hex id such as
+`39AC409E`); the `R00052572` ids this service generates are local only. A
+reservation is only ever marked with a `bookedReference` that came from Booked:
+if a create is answered without one, the booking is looked up in Booked by
+resource and time and, failing that, stays queued with an error instead of
+having our own id passed off as Booked's. Before creating, the outbox makes the
+same lookup, so a booking Booked already holds is linked rather than booked a
+second time.
+
+The owner of a pushed booking is matched to Booked by email (`Users/`) because
+Booked reads `userId` as its own integer id and rejects the reservation
+(`InvalidReservationData`) when it cannot — our local ids are OIDC subjects. A
+member with no Booked account is left off the payload, so Booked files the
+booking under the API user. Booked holding a booking for approval is logged,
+since Booked hides pending bookings from its calendar until an admin approves
+them.
+
 A link to the legacy scheduler (`https://reserve.protohaven.org`) sits beside
 Sign out in the app header. Reservations that were mirrored to Booked carry a
 `bookedReference`; editing one shows a "Synced to Booked" link in the modal
-header that opens the matching reservation in Booked (`/Web/reservation/` with
-`?referenceNumber=`). The link is built from the web root read off
+header that opens the matching reservation in Booked (`/Web/reservation/?rn=`,
+the `rn` parameter being Booked's `QueryStringKeys::REFERENCE_NUMBER`). The
+link is built from the web root read off
 `booked/sync/base_url` (`…/Web/Services/` shares its host with the UI), and
 `{reference}` is replaced with the remote reference number. A base URL outside
 a `/Web/` path gives no web root: `/api/config` then reports no
