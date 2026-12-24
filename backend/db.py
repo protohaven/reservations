@@ -132,6 +132,7 @@ CREATE TABLE IF NOT EXISTS booked_sync_outbox (
     booked_reference TEXT,
     payload TEXT,
     attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -161,6 +162,12 @@ def init_db() -> None:
             "UPDATE reservations SET booked_reference = reference_number "
             "WHERE source = 'booked' AND (booked_reference IS NULL OR booked_reference = '')"
         )
+        outbox_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(booked_sync_outbox)").fetchall()
+        }
+        if "last_error" not in outbox_columns:
+            conn.execute("ALTER TABLE booked_sync_outbox ADD COLUMN last_error TEXT")
 
 
 def _snapshot_resource(row: sqlite3.Row) -> dict[str, Any]:
@@ -194,6 +201,33 @@ def _snapshot_resource(row: sqlite3.Row) -> dict[str, Any]:
         "area": row["resource_area"],
         "toolCode": row["resource_tool_code"],
         "clearanceCode": "",
+    }
+
+
+# Reservation rows come with their pending Booked outbox entry joined in, so the
+# editor can say why a booking has not reached Booked yet.
+_RESERVATION_SELECT = (
+    "SELECT r.*, o.action AS sync_action, o.attempts AS sync_attempts, "
+    "o.last_error AS sync_last_error, o.updated_at AS sync_updated_at "
+    "FROM reservations r "
+    "LEFT JOIN booked_sync_outbox o ON o.reference_number = r.reference_number"
+)
+
+
+def _booked_sync_state(row: sqlite3.Row) -> Optional[dict[str, Any]]:
+    keys = row.keys()
+    action = row["sync_action"] if "sync_action" in keys else None
+    if not action:
+        return None
+    return {
+        "action": action,
+        "attempts": int(row["sync_attempts"] or 0) if "sync_attempts" in keys else 0,
+        "lastError": (
+            row["sync_last_error"]
+            if "sync_last_error" in keys and row["sync_last_error"]
+            else ""
+        ),
+        "updatedAt": row["sync_updated_at"] if "sync_updated_at" in keys else "",
     }
 
 
@@ -257,13 +291,14 @@ def _reservation_to_dict(row: sqlite3.Row) -> dict[str, Any]:
             if "booked_reference" in row.keys() and row["booked_reference"]
             else None
         ),
+        "bookedSync": _booked_sync_state(row),
     }
 
 
 def get_reservation_by_ref(reference_number: str) -> Optional[dict[str, Any]]:
     with db() as conn:
         row = conn.execute(
-            "SELECT * FROM reservations WHERE reference_number = ?", (reference_number,)
+            f"{_RESERVATION_SELECT} WHERE r.reference_number = ?", (reference_number,)
         ).fetchone()
     return _reservation_to_dict(row) if row else None
 
@@ -271,7 +306,7 @@ def get_reservation_by_ref(reference_number: str) -> Optional[dict[str, Any]]:
 def get_reservation_by_id(reservation_id: int) -> Optional[dict[str, Any]]:
     with db() as conn:
         row = conn.execute(
-            "SELECT * FROM reservations WHERE id = ?", (reservation_id,)
+            f"{_RESERVATION_SELECT} WHERE r.id = ?", (reservation_id,)
         ).fetchone()
     return _reservation_to_dict(row) if row else None
 
@@ -285,21 +320,21 @@ def list_reservations(
     clauses: list[str] = []
     params: list[Any] = []
     if start is not None:
-        clauses.append("start_time >= ?")
+        clauses.append("r.start_time >= ?")
         params.append(to_utc(start).isoformat())
     if end is not None:
-        clauses.append("start_time <= ?")
+        clauses.append("r.start_time <= ?")
         params.append(to_utc(end).isoformat())
     if user_id is not None:
-        clauses.append("user_id = ?")
+        clauses.append("r.user_id = ?")
         params.append(str(user_id))
     if resource_id is not None:
-        clauses.append("resource_id = ?")
+        clauses.append("r.resource_id = ?")
         params.append(int(resource_id))
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with db() as conn:
         rows = conn.execute(
-            f"SELECT * FROM reservations {where} ORDER BY start_time", params
+            f"{_RESERVATION_SELECT} {where} ORDER BY r.start_time", params
         ).fetchall()
     return [_reservation_to_dict(row) for row in rows]
 
@@ -641,13 +676,14 @@ def enqueue_booked_change(
     with db() as conn:
         conn.execute(
             "INSERT INTO booked_sync_outbox(reference_number, action, "
-            "booked_reference, payload, attempts, created_at, updated_at) "
-            "VALUES (?,?,?,?,0,?,?) "
+            "booked_reference, payload, attempts, last_error, created_at, "
+            "updated_at) VALUES (?,?,?,?,0,NULL,?,?) "
             "ON CONFLICT(reference_number) DO UPDATE SET "
             "action=excluded.action, "
             "booked_reference=COALESCE(excluded.booked_reference, "
             "booked_sync_outbox.booked_reference), "
-            "payload=excluded.payload, attempts=0, updated_at=excluded.updated_at",
+            "payload=excluded.payload, attempts=0, last_error=NULL, "
+            "updated_at=excluded.updated_at",
             (
                 str(reference_number),
                 str(action),
@@ -675,12 +711,19 @@ def delete_booked_change(reference_number: str) -> None:
         )
 
 
-def bump_booked_change_attempts(reference_number: str) -> None:
+def bump_booked_change_attempts(
+    reference_number: str, error: Optional[str] = None
+) -> None:
+    """Count a failed push and keep its error so the editor can explain it."""
     with db() as conn:
         conn.execute(
-            "UPDATE booked_sync_outbox SET attempts = attempts + 1, updated_at = ? "
-            "WHERE reference_number = ?",
-            (now_iso(), str(reference_number)),
+            "UPDATE booked_sync_outbox SET attempts = attempts + 1, "
+            "last_error = ?, updated_at = ? WHERE reference_number = ?",
+            (
+                str(error)[:500] if error else None,
+                now_iso(),
+                str(reference_number),
+            ),
         )
 
 

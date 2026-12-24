@@ -262,7 +262,7 @@ def flush_outbox() -> dict[str, int]:
             pushed += 1
         except Exception as exc:  # pylint: disable=broad-except
             failed += 1
-            bump_booked_change_attempts(reference)
+            bump_booked_change_attempts(reference, str(exc))
             log.warning(
                 "Could not mirror reservation %s to Booked (%s): %s",
                 reference,

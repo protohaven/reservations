@@ -170,6 +170,18 @@ def test_config_exposes_tools_table_link(client):
     assert data["resourceAdminUrl"] == "https://airtable.com/"
 
 
+def test_config_reports_booked_sync_state(client, monkeypatch):
+    monkeypatch.setattr(auth, "sync_enabled", lambda: True)
+    monkeypatch.setattr(auth, "push_enabled", lambda: False)
+    monkeypatch.setattr(auth, "sync_interval_seconds", lambda: 900)
+    data = client.get("/api/config").get_json()
+    assert data["bookedSync"] == {
+        "enabled": True,
+        "pushEnabled": False,
+        "intervalSeconds": 900,
+    }
+
+
 def test_config_exposes_booked_reservation_link(client, monkeypatch):
     monkeypatch.setattr(
         auth,

@@ -206,6 +206,23 @@ def test_failed_push_stays_queued_and_retries(client, booked_stub):
     ]
     assert queued[0]["action"] == "upsert"
 
+    # The failed push is visible on the reservation so the editor can show a
+    # "Pending sync" note with what went wrong.
+    stored = get_reservation_by_ref(created["referenceNumber"])
+    assert stored["bookedReference"] is None
+    assert stored["bookedSync"]["action"] == "upsert"
+    assert stored["bookedSync"]["attempts"] == 1
+    assert stored["bookedSync"]["lastError"] == "Booked is down"
+    listed = client.get(
+        "/api/reservations",
+        query_string={
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "mine": "0",
+        },
+    ).get_json()["reservations"]
+    assert listed[0]["bookedSync"]["attempts"] == 1
+
     # Booked comes back: the next push attempt clears the outbox.
     state["post_fails"] = False
     state["remote_reference"] = "BOOKED-88"
@@ -215,6 +232,7 @@ def test_failed_push_stays_queued_and_retries(client, booked_stub):
     assert list_booked_changes() == []
     stored = get_reservation_by_ref(created["referenceNumber"])
     assert stored["bookedReference"] == "BOOKED-88"
+    assert stored["bookedSync"] is None
     assert calls["post"][0]["json"]["referenceNumber"] == created["referenceNumber"]
 
 

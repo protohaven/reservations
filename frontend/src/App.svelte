@@ -114,6 +114,9 @@
   // Booked references of the edited records, in group order, so the editor can
   // link out to the remote reservations that were synced.
   let editingBookedLinks = [];
+  // Summary of the edited records that have no Booked reference yet: whether
+  // they are queued, how many pushes failed and the last error Booked gave.
+  let editingPendingSync = null;
   let toolFilter = '';
 
   let resources = [];
@@ -1762,6 +1765,7 @@
   function openNewReservation(dateKey) {
     editingRefs = [];
     editingBookedLinks = [];
+    editingPendingSync = null;
     lightbox = null;
     form = defaultForm();
     if (dateKey) {
@@ -1783,6 +1787,7 @@
     lightbox = null;
     editingRefs = [];
     editingBookedLinks = [];
+    editingPendingSync = null;
     form = defaultForm();
     pickerRangeAnchor = '';
     toolFilter = '';
@@ -1818,6 +1823,33 @@
       String(config?.bookedReservationUrl || '').trim() || DEFAULT_BOOKED_RESERVATION_URL;
     return template.replace('{reference}', encodeURIComponent(ref));
   }
+
+  // Why an edited booking has not reached Booked yet: the sync settings and
+  // the outbox's failure count, phrased the way an admin chasing it needs.
+  $: bookedSyncHint = (() => {
+    if (!editingPendingSync) return '';
+    const sync = config?.bookedSync || {};
+    if (sync.enabled === false) {
+      return 'Booked sync is off (booked/sync/enabled).';
+    }
+    if (sync.pushEnabled === false) {
+      return 'pushing to Booked is off (booked/sync/push_enabled).';
+    }
+    if (editingPendingSync.attempts > 0) {
+      const tries =
+        editingPendingSync.attempts === 1
+          ? '1 attempt'
+          : `${editingPendingSync.attempts} attempts`;
+      const every = Number(sync.intervalSeconds) > 0
+        ? `about every ${Math.max(1, Math.round(Number(sync.intervalSeconds) / 60))} minutes`
+        : 'on each sync run';
+      return `the last push failed after ${tries}; it retries ${every}.`;
+    }
+    if (editingPendingSync.queued) {
+      return 'queued for the next Booked sync run.';
+    }
+    return 'no Booked reference yet; saving the reservation queues it for push.';
+  })();
 
   // Tool maintenance history links come from Airtable; only follow absolute
   // URLs so a malformed value can never turn into a relative link.
@@ -2092,6 +2124,7 @@
         : `Reservation created (${data.reservations.length} resource(s))`;
       editingRefs = [];
       editingBookedLinks = [];
+      editingPendingSync = null;
       lightbox = null;
       form = defaultForm();
       pickerRangeAnchor = '';
@@ -2128,6 +2161,7 @@
     }
     editingRefs = [];
     editingBookedLinks = [];
+    editingPendingSync = null;
     lightbox = null;
     form = defaultForm();
     toolFilter = '';
@@ -2160,6 +2194,24 @@
         label: displayResourceName(r.resource) || 'Reservation'
       }))
       .filter((link) => link.reference);
+    // Records with no Booked reference yet are still on their way out (or
+    // stuck); keep what the outbox knows so the editor can explain why.
+    const unsynced = group.filter((r) => !String(r.bookedReference || '').trim());
+    editingPendingSync = unsynced.length
+      ? {
+          count: unsynced.length,
+          total: group.length,
+          queued: unsynced.some((r) => Boolean(r.bookedSync)),
+          attempts: unsynced.reduce(
+            (max, r) => Math.max(max, Number(r.bookedSync?.attempts) || 0),
+            0
+          ),
+          lastError:
+            unsynced
+              .map((r) => String(r.bookedSync?.lastError || '').trim())
+              .find(Boolean) || ''
+        }
+      : null;
     const startDate = isoDate(new Date(primary.startDate));
     const endDate = isoDate(new Date(primary.endDate));
     pickerRangeAnchor = '';
@@ -2658,6 +2710,22 @@
                     {/each}
                   </p>
                 {/if}
+                {#if editing && editingPendingSync}
+                  <p class="modal-booked-links modal-pending-sync small text-muted mb-0">
+                    <strong class="pending-sync-label">Pending sync</strong>
+                    {#if editingPendingSync.total > editingPendingSync.count}
+                      <span class="pending-sync-count">
+                        ({editingPendingSync.count} of {editingPendingSync.total} tools)
+                      </span>
+                    {/if}
+                    {#if bookedSyncHint}<span class="sync-hint">— {bookedSyncHint}</span>{/if}
+                  </p>
+                  {#if editingPendingSync.lastError}
+                    <p class="modal-booked-links sync-error small text-danger mb-0">
+                      Booked error: {editingPendingSync.lastError}
+                    </p>
+                  {/if}
+                {/if}
               </div>
               <button type="button" class="btn-close" aria-label="Close" on:click={closeFormModal}></button>
             </div>
@@ -3121,6 +3189,8 @@
   .resource-sort { width: 12.5rem; }
   .modal-booked-links { margin-top: 0.15rem; }
   .modal-booked-links .booked-link { white-space: nowrap; }
+  .modal-pending-sync .pending-sync-label { color: #8a5a00; }
+  .modal-booked-links .sync-error { word-break: break-word; }
   .header-user { line-height: 1.4; }
   .user-group { font-weight: 600; }
   .meta-sep { margin: 0 0.25rem; }

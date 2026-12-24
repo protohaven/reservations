@@ -382,7 +382,8 @@ function mountApp({
   reservations = reservationFixtures,
   resources = resourcesFixture,
   areas = areasFixture,
-  limits = limitsFixture
+  limits = limitsFixture,
+  bookedSync = { enabled: true, pushEnabled: true, intervalSeconds: 1800 }
 } = {}) {
   cy.intercept('GET', '**/api/config', {
     body: {
@@ -393,6 +394,7 @@ function mountApp({
       resourceAdminUrl: 'https://airtable.com/appTest/tblTools',
       bookedReservationUrl:
         'https://reserve.protohaven.org/Web/reservation/?referenceNumber={reference}',
+      bookedSync,
       businessHours: BUSINESS_HOURS
     }
   }).as('config');
@@ -2601,11 +2603,101 @@ describe('reservations app', () => {
         expect($links[0].textContent).to.contain('Table Saw');
       });
 
-    // A booking that was never mirrored to Booked gets no link.
+    // A booking that was never mirrored to Booked gets no link; instead it
+    // says the sync is still pending and why.
     cy.contains('.modal button', 'Cancel').click();
     cy.contains('tr.reservation-row', 'Band Saw').find('td').first().click();
     cy.contains('.modal-title', 'Edit reservation').should('be.visible');
     cy.get('.modal .booked-link').should('not.exist');
+    cy.get('.modal .modal-pending-sync')
+      .should('contain', 'Pending sync')
+      .and('contain', 'no Booked reference yet');
+  });
+
+  it('shows a queued reservation as waiting for the next Booked sync run', () => {
+    mountApp({
+      hash: 'list',
+      reservations: () => [
+        reservationFixture({
+          referenceNumber: 'R1',
+          resourceId: 1,
+          startDate: localIso(futureDay(1), 10, 0),
+          endDate: localIso(futureDay(1), 12, 0),
+          bookedSync: {
+            action: 'upsert',
+            attempts: 0,
+            lastError: '',
+            updatedAt: '2026-01-01T10:00:00+00:00'
+          }
+        })
+      ]
+    });
+    openListDay();
+
+    cy.contains('tr.reservation-row', 'Table Saw').find('td').first().click();
+    cy.get('.modal .modal-pending-sync')
+      .should('contain', 'Pending sync')
+      .and('contain', 'queued for the next Booked sync run');
+    cy.get('.modal .sync-error').should('not.exist');
+  });
+
+  it('explains a pending Booked sync with the last failure in the editor', () => {
+    mountApp({
+      hash: 'list',
+      reservations: () => [
+        reservationFixture({
+          referenceNumber: 'R1',
+          resourceId: 1,
+          startDate: localIso(futureDay(1), 10, 0),
+          endDate: localIso(futureDay(1), 12, 0),
+          bookedSync: {
+            action: 'upsert',
+            attempts: 3,
+            lastError: 'Booked is down',
+            updatedAt: '2026-01-01T10:00:00+00:00'
+          }
+        })
+      ]
+    });
+    openListDay();
+
+    cy.contains('tr.reservation-row', 'Table Saw').find('td').first().click();
+    cy.contains('.modal-title', 'Edit reservation').should('be.visible');
+    cy.get('.modal .modal-pending-sync')
+      .should('contain', 'Pending sync')
+      .and('contain', 'the last push failed after 3 attempts')
+      .and('contain', 'about every 30 minutes');
+    cy.get('.modal .sync-error').should('contain', 'Booked error: Booked is down');
+    cy.get('.modal .booked-link').should('not.exist');
+  });
+
+  it('names the sync setting keeping a reservation pending', () => {
+    mountApp({
+      hash: 'list',
+      bookedSync: { enabled: true, pushEnabled: false, intervalSeconds: 1800 }
+    });
+    openListDay();
+
+    cy.contains('tr.reservation-row', 'Table Saw').find('td').first().click();
+    cy.contains('.modal-title', 'Edit reservation').should('be.visible');
+    cy.get('.modal .modal-pending-sync')
+      .should('contain', 'Pending sync')
+      .and('contain', 'booked/sync/push_enabled');
+    cy.get('.modal .sync-error').should('not.exist');
+  });
+
+  it('says when Booked sync is off entirely in the editor', () => {
+    mountApp({
+      hash: 'list',
+      bookedSync: { enabled: false, pushEnabled: false, intervalSeconds: 1800 }
+    });
+    openListDay();
+
+    cy.contains('tr.reservation-row', 'Table Saw').find('td').first().click();
+    cy.contains('.modal-title', 'Edit reservation').should('be.visible');
+    cy.get('.modal .modal-pending-sync')
+      .should('contain', 'Pending sync')
+      .and('contain', 'booked/sync/enabled');
   });
 
   it('uses the new reservation form when editing, and edits the whole booking', () => {

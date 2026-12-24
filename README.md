@@ -338,6 +338,15 @@ header that opens the matching reservation in Booked (`/Web/reservation/` with
 falls back to `https://reserve.protohaven.org`; `{reference}` is replaced with
 the remote reference number.
 
+Bookings without a `bookedReference` instead show "Pending sync" in the same
+spot, followed by what is holding them up: Booked sync or pushing is switched
+off (`booked/sync/enabled`, `booked/sync/push_enabled`), the change is queued
+for the next sync run, or the last push failed. `/api/config` reports the sync
+flags as `bookedSync`, and each reservation row carries its outbox state as
+`bookedSync` (`action`, `attempts`, `lastError`, `updatedAt`) so the modal can
+show how many attempts failed, roughly how often the job retries, and the
+error Booked returned.
+
 
 ## Airtable resources
 

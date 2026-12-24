@@ -11,7 +11,12 @@ import requests
 from flask import Blueprint, abort, jsonify, redirect, request, session, url_for
 
 from .adapters.airtable import tools_table_url
-from .booked_sync import reservation_url_template
+from .booked_sync import (
+    push_enabled,
+    reservation_url_template,
+    sync_enabled,
+    sync_interval_seconds,
+)
 from .config import as_bool, as_csv, get_config
 
 bp = Blueprint("auth", __name__)
@@ -153,6 +158,11 @@ def client_config():
             "loggedIn": bool(session.get("user")),
             "resourceAdminUrl": tools_table_url(),
             "bookedReservationUrl": reservation_url_template(),
+            "bookedSync": {
+                "enabled": sync_enabled(),
+                "pushEnabled": push_enabled(),
+                "intervalSeconds": sync_interval_seconds(),
+            },
             "businessHours": {
                 "start": int(get_config("reservations/business_hours/start", 10)),
                 "end": int(get_config("reservations/business_hours/end", 22)),
