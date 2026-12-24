@@ -168,3 +168,39 @@ def test_root_still_renders_dev_login_when_dev_mode(client):
 def test_config_exposes_tools_table_link(client):
     data = client.get("/api/config").get_json()
     assert data["resourceAdminUrl"] == "https://airtable.com/"
+
+
+def test_config_reports_booked_sync_state(client, monkeypatch):
+    monkeypatch.setattr(auth, "sync_enabled", lambda: True)
+    monkeypatch.setattr(auth, "push_enabled", lambda: False)
+    monkeypatch.setattr(auth, "sync_interval_seconds", lambda: 900)
+    monkeypatch.setattr(auth, "next_sync_at", lambda: "2026-02-01T10:30:00+00:00")
+    data = client.get("/api/config").get_json()
+    assert data["bookedSync"] == {
+        "enabled": True,
+        "pushEnabled": False,
+        "intervalSeconds": 900,
+        "nextSyncAt": "2026-02-01T10:30:00+00:00",
+    }
+
+
+def test_config_omits_booked_link_when_unconfigured(client, monkeypatch):
+    def unconfigured():
+        raise RuntimeError("no booked/sync/base_url")
+
+    monkeypatch.setattr(auth, "reservation_url_template", unconfigured)
+    data = client.get("/api/config").get_json()
+    assert data["bookedReservationUrl"] is None
+
+
+def test_config_exposes_booked_reservation_link(client, monkeypatch):
+    monkeypatch.setattr(
+        auth,
+        "reservation_url_template",
+        lambda: "https://booked.example.org/Web/reservation/?referenceNumber={reference}",
+    )
+    data = client.get("/api/config").get_json()
+    assert (
+        data["bookedReservationUrl"]
+        == "https://booked.example.org/Web/reservation/?referenceNumber={reference}"
+    )

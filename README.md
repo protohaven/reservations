@@ -33,6 +33,14 @@ anchor highlights the matching reservation rows below. On a phone the strip is
 hidden so the day keeps the width: the date field, `‹ Prev` / `Next ›` and
 `Today` step through the days instead.
 
+The day on screen is part of the URL (`#list/2026-02-14`), so a refresh or a
+shared link reopens the same day. The URL query string holds the rest of the
+view state: the top-level `area`/`tool` filters, the calendar month
+(`month=YYYY-MM`, omitted for the current month) and the Tools tab sort
+(`sort=name:asc`, omitted for the default order). In the Tools tab, clicking a
+tool's Area cell sets the top-level filter to that area; the section headers
+also open the reservations list for the area.
+
 Colour indications are per area rather than per tool. Areas carry their colour
 from Airtable (`GET /api/areas` reports it per area; areas without one fall
 back to a stable palette colour picked from the area name), and the same area
@@ -321,7 +329,27 @@ duplicated when Booked returns it on the next poll. Requests arriving through
 the Booked-compatible `/Reservations/` endpoints are never pushed back out.
 
 A link to the legacy scheduler (`https://reserve.protohaven.org`) sits beside
-Sign out in the app header.
+Sign out in the app header. Reservations that were mirrored to Booked carry a
+`bookedReference`; editing one shows a "Synced to Booked" link in the modal
+header that opens the matching reservation in Booked (`/Web/reservation/` with
+`?referenceNumber=`). The link is built from the web root read off
+`booked/sync/base_url` (`…/Web/Services/` shares its host with the UI), and
+`{reference}` is replaced with the remote reference number. A base URL outside
+a `/Web/` path gives no web root: `/api/config` then reports no
+`bookedReservationUrl` and the modal names the Booked reference without linking
+it.
+
+Bookings without a `bookedReference` instead show "Pending sync" in the same
+spot, followed by what is holding them up: Booked sync or pushing is switched
+off (`booked/sync/enabled`, `booked/sync/push_enabled`), the change is queued
+for the next sync run, or the last push failed. `/api/config` reports the sync
+flags as `bookedSync` (`enabled`, `pushEnabled`, `intervalSeconds`,
+`nextSyncAt`, the wall-clock time the scheduler will next poll Booked, omitted
+while no run is planned), and each reservation row carries its outbox state as
+`bookedSync` (`action`, `attempts`, `lastError`, `updatedAt`) so the modal can
+show how long a queued change has to wait ("queued for sync in 12 minutes"),
+how many attempts failed, roughly how often the job retries, and the error
+Booked returned.
 
 
 ## Airtable resources

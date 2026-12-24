@@ -46,6 +46,38 @@ def _booked_payload(**overrides):
     return payload
 
 
+def test_next_sync_at_reports_iso_timestamp(monkeypatch):
+    monkeypatch.setattr(booked_sync, "_next_sync_at", None)
+    assert booked_sync.next_sync_at() is None
+    booked_sync.set_next_sync_at(
+        datetime(2026, 2, 1, 10, 30, tzinfo=timezone.utc).timestamp()
+    )
+    assert booked_sync.next_sync_at() == "2026-02-01T10:30:00+00:00"
+
+
+def _fake_config(values):
+    return lambda path, default=None: values.get(path, default)
+
+
+def test_reservation_url_template_derives_web_root_from_sync_base(monkeypatch):
+    values = {"booked/sync/base_url": "https://scheduler.example.org/Web/Services/"}
+    monkeypatch.setattr(booked_sync, "get_config", _fake_config(values))
+    assert booked_sync.reservation_url_template() == (
+        "https://scheduler.example.org/Web/reservation/?referenceNumber={reference}"
+    )
+
+
+def test_reservation_url_template_requires_a_configured_web_root(monkeypatch):
+    monkeypatch.setattr(booked_sync, "get_config", _fake_config({}))
+    with pytest.raises(RuntimeError):
+        booked_sync.reservation_url_template()
+    # A base URL that is not under /Web/ cannot tell us where the UI lives.
+    values = {"booked/sync/base_url": "https://scheduler.example.org/api/"}
+    monkeypatch.setattr(booked_sync, "get_config", _fake_config(values))
+    with pytest.raises(RuntimeError):
+        booked_sync.reservation_url_template()
+
+
 def test_normalize_reservation_uses_booked_snapshot(client):
     record = booked_sync.normalize_reservation(_booked_payload())
     assert record["referenceNumber"] == "BOOKED-1"

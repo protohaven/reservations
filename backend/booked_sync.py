@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable
+from typing import Any, Iterable, Optional
 from urllib.parse import quote, urljoin
 
 import requests
@@ -37,6 +37,10 @@ log = logging.getLogger("booked_sync")
 # refreshing it is best-effort so a missing permission never breaks the sync.
 USER_REFRESH_SECONDS = 6 * 60 * 60
 _user_cache: dict[str, Any] = {"names": {}, "refreshed_at": None}
+# Epoch seconds of the next scheduled poll, kept by the background scheduler so
+# the app can tell how long a queued change has to wait. None until the
+# scheduler plans a run (or when no scheduler loop is running).
+_next_sync_at: Optional[float] = None
 
 
 def sync_enabled() -> bool:
@@ -50,11 +54,42 @@ def sync_base_url() -> str:
     return str(get_config("booked/sync/base_url") or "").strip()
 
 
+def reservation_url_template() -> str:
+    """Return the Booked web UI link template for a reservation reference.
+
+    ``{reference}`` is replaced with the reservation's Booked reference number
+    so the app can link to a synced reservation. The web root is read off
+    ``booked/sync/base_url`` (``…/Web/Services/`` shares its host with the
+    UI); a base URL that is not under ``/Web/`` gives no web root to link to.
+    """
+    base = sync_base_url()
+    marker = "/web/"
+    index = base.lower().find(marker)
+    if index <= 0:
+        raise RuntimeError(
+            "Booked reservation links need a booked/sync/base_url under a /Web/ path"
+        )
+    return f"{base[:index]}/Web/reservation/?referenceNumber={{reference}}"
+
+
 def push_enabled() -> bool:
     """Return whether local changes should be mirrored out to Booked."""
     return sync_enabled() and as_bool(
         get_config("booked/sync/push_enabled"), default=True
     )
+
+
+def set_next_sync_at(when: Optional[float]) -> None:
+    """Record when the background scheduler will next poll Booked."""
+    global _next_sync_at  # pylint: disable=global-statement
+    _next_sync_at = when
+
+
+def next_sync_at() -> Optional[str]:
+    """ISO timestamp of the next planned Booked poll, or None if unscheduled."""
+    if _next_sync_at is None:
+        return None
+    return datetime.fromtimestamp(_next_sync_at, UTC).isoformat()
 
 
 def sync_interval_seconds() -> int:
@@ -240,7 +275,7 @@ def flush_outbox() -> dict[str, int]:
             pushed += 1
         except Exception as exc:  # pylint: disable=broad-except
             failed += 1
-            bump_booked_change_attempts(reference)
+            bump_booked_change_attempts(reference, str(exc))
             log.warning(
                 "Could not mirror reservation %s to Booked (%s): %s",
                 reference,

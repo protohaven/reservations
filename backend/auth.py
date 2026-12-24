@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 from functools import wraps
+from typing import Optional
 from urllib.parse import urlencode
 
 import jwt
@@ -11,6 +12,13 @@ import requests
 from flask import Blueprint, abort, jsonify, redirect, request, session, url_for
 
 from .adapters.airtable import tools_table_url
+from .booked_sync import (
+    next_sync_at,
+    push_enabled,
+    reservation_url_template,
+    sync_enabled,
+    sync_interval_seconds,
+)
 from .config import as_bool, as_csv, get_config
 
 bp = Blueprint("auth", __name__)
@@ -141,6 +149,16 @@ def me():
     return jsonify({"user": user, "admin": bool(user and user.get("isAdmin"))})
 
 
+def booked_reservation_url() -> Optional[str]:
+    """Link template for synced reservations, or None when Booked is unconfigured."""
+    try:
+        return reservation_url_template()
+    except RuntimeError:
+        # The modal shows the Booked reference without a link rather than the
+        # whole config request failing on a deployment without Booked.
+        return None
+
+
 @bp.get("/api/config")
 def client_config():
     dev_mode_enabled = dev_mode()
@@ -151,6 +169,13 @@ def client_config():
             "devMode": dev_mode_enabled,
             "loggedIn": bool(session.get("user")),
             "resourceAdminUrl": tools_table_url(),
+            "bookedReservationUrl": booked_reservation_url(),
+            "bookedSync": {
+                "enabled": sync_enabled(),
+                "pushEnabled": push_enabled(),
+                "intervalSeconds": sync_interval_seconds(),
+                "nextSyncAt": next_sync_at(),
+            },
             "businessHours": {
                 "start": int(get_config("reservations/business_hours/start", 10)),
                 "end": int(get_config("reservations/business_hours/end", 22)),
